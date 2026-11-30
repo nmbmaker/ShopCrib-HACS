@@ -24,17 +24,22 @@ from .const import (
     SERVICE_DELETE_ITEM_MPN,
     SERVICE_DELETE_SERIALIZED_PART,
     SERVICE_DELETE_TOOL,
+    SERVICE_DELETE_USER,
     SERVICE_MERGE_ITEMS,
     SERVICE_SET_SERIALIZED_PART_STATUS,
     SERVICE_SET_TOOL_STATUS,
+    SERVICE_SET_WORK_ORDER_STATUS,
     SERVICE_UNMERGE_MPN,
     SERVICE_UPSERT_ITEM,
     SERVICE_UPSERT_ITEM_MPN,
     SERVICE_UPSERT_SERIALIZED_PART,
     SERVICE_UPSERT_TOOL,
+    SERVICE_UPSERT_USER,
     VALID_PART_CONDITIONS,
     VALID_PART_STATUSES,
     VALID_TOOL_STATUSES,
+    VALID_USER_ROLES,
+    VALID_WO_STATUSES,
 )
 from .coordinator import ShopCribCoordinator
 from .database import ShopCribDatabase
@@ -71,11 +76,29 @@ def _resolve_target_runtime(
     return entries[0].runtime_data
 
 
-async def _async_require_admin(hass: HomeAssistant, call: ServiceCall) -> None:
-    """Verify the calling HA user holds admin privileges."""
+async def _async_resolve_actor_name(hass: HomeAssistant, call: ServiceCall) -> str | None:
+    """Return explicit user_name from payload, or auto-resolve the logged-in HA user's name."""
+    explicit = call.data.get("user_name")
+    if explicit and str(explicit).strip():
+        return str(explicit).strip()
+    if call.context.user_id:
+        user = await hass.auth.async_get_user(call.context.user_id)
+        if user and user.name:
+            return user.name
+    return None
+
+
+async def _async_require_admin(
+    hass: HomeAssistant, rt: ShopCribRuntimeData, call: ServiceCall
+) -> None:
+    """Verify HA Admin account OR valid ShopCrib Admin PIN (for shared shop kiosks)."""
     if call.context.user_id:
         user = await hass.auth.async_get_user(call.context.user_id)
         if user is not None and not user.is_admin:
+            actor = call.data.get("user_name") or user.name
+            admin_pin = call.data.get("admin_pin")
+            if await rt.db.async_verify_admin_pin(actor, admin_pin):
+                return
             raise Unauthorized(context=call.context, permission="admin")
 
 
@@ -113,6 +136,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ShopCribConfigEntry) ->
 
         if not hass.config_entries.async_loaded_entries(DOMAIN):
             for svc in (
+                SERVICE_UPSERT_USER,
+                SERVICE_DELETE_USER,
                 SERVICE_UPSERT_ITEM,
                 SERVICE_ADJUST_STOCK,
                 SERVICE_DELETE_ITEM,
@@ -129,6 +154,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ShopCribConfigEntry) ->
                 SERVICE_SET_TOOL_STATUS,
                 SERVICE_DELETE_TOOL,
                 SERVICE_CREATE_WORK_ORDER,
+                SERVICE_SET_WORK_ORDER_STATUS,
             ):
                 hass.services.async_remove(DOMAIN, svc)
 
@@ -139,6 +165,32 @@ def _async_register_services(hass: HomeAssistant) -> None:
     """Register ShopCrib domain actions once."""
     if hass.services.has_service(DOMAIN, SERVICE_ADJUST_STOCK):
         return
+
+    async def handle_upsert_user(call: ServiceCall) -> None:
+        rt = _resolve_target_runtime(hass, call)
+        await _async_require_admin(hass, rt, call)
+        try:
+            await rt.db.async_upsert_shop_user(
+                username=call.data["username"],
+                display_name=call.data["display_name"],
+                role=call.data.get("role", "tech"),
+                pin=call.data.get("pin"),
+                badge_uid=call.data.get("badge_uid"),
+                cert_ref=call.data.get("cert_ref"),
+                active=call.data.get("active", True),
+            )
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
+        await rt.coordinator.async_request_refresh()
+
+    async def handle_delete_user(call: ServiceCall) -> None:
+        rt = _resolve_target_runtime(hass, call)
+        await _async_require_admin(hass, rt, call)
+        try:
+            await rt.db.async_delete_shop_user(username=call.data["username"])
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
+        await rt.coordinator.async_request_refresh()
 
     async def handle_upsert_item(call: ServiceCall) -> None:
         rt = _resolve_target_runtime(hass, call)
@@ -161,6 +213,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
 
     async def handle_adjust_stock(call: ServiceCall) -> None:
         rt = _resolve_target_runtime(hass, call)
+        actor = await _async_resolve_actor_name(hass, call)
         try:
             await rt.db.async_adjust_stock(
                 sku=call.data["sku"],
@@ -172,7 +225,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 cert_ref=call.data.get("cert_ref"),
                 location_code=call.data.get("location_code"),
                 wo_number=call.data.get("wo_number"),
-                user_name=call.data.get("user_name"),
+                user_name=actor,
                 notes=call.data.get("notes"),
             )
         except ValueError as err:
@@ -180,13 +233,14 @@ def _async_register_services(hass: HomeAssistant) -> None:
         await rt.coordinator.async_request_refresh()
 
     async def handle_delete_item(call: ServiceCall) -> None:
-        await _async_require_admin(hass, call)
         rt = _resolve_target_runtime(hass, call)
+        await _async_require_admin(hass, rt, call)
+        actor = await _async_resolve_actor_name(hass, call)
         try:
             await rt.db.async_delete_item(
                 sku=call.data["sku"],
                 force_purge=call.data.get("force_purge", False),
-                user_name=call.data.get("user_name"),
+                user_name=actor,
                 notes=call.data.get("notes"),
             )
         except ValueError as err:
@@ -212,8 +266,8 @@ def _async_register_services(hass: HomeAssistant) -> None:
         await rt.coordinator.async_request_refresh()
 
     async def handle_delete_item_mpn(call: ServiceCall) -> None:
-        await _async_require_admin(hass, call)
         rt = _resolve_target_runtime(hass, call)
+        await _async_require_admin(hass, rt, call)
         try:
             await rt.db.async_delete_item_mpn(
                 sku=call.data["sku"],
@@ -225,8 +279,9 @@ def _async_register_services(hass: HomeAssistant) -> None:
         await rt.coordinator.async_request_refresh()
 
     async def handle_merge_items(call: ServiceCall) -> None:
-        await _async_require_admin(hass, call)
         rt = _resolve_target_runtime(hass, call)
+        await _async_require_admin(hass, rt, call)
+        actor = await _async_resolve_actor_name(hass, call)
         try:
             await rt.db.async_merge_items(
                 source_sku=call.data["source_sku"],
@@ -235,7 +290,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 keep_source_min_as_mpn_min=call.data.get(
                     "keep_source_min_as_mpn_min", False
                 ),
-                user_name=call.data.get("user_name"),
+                user_name=actor,
                 notes=call.data.get("notes"),
             )
         except ValueError as err:
@@ -243,8 +298,9 @@ def _async_register_services(hass: HomeAssistant) -> None:
         await rt.coordinator.async_request_refresh()
 
     async def handle_unmerge_mpn(call: ServiceCall) -> None:
-        await _async_require_admin(hass, call)
         rt = _resolve_target_runtime(hass, call)
+        await _async_require_admin(hass, rt, call)
+        actor = await _async_resolve_actor_name(hass, call)
         try:
             await rt.db.async_unmerge_mpn(
                 parent_sku=call.data["parent_sku"],
@@ -254,7 +310,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 min_qty=call.data.get("min_qty"),
                 reorder_qty=call.data.get("reorder_qty", 0.0),
                 move_matching_stock=call.data.get("move_matching_stock", True),
-                user_name=call.data.get("user_name"),
+                user_name=actor,
                 notes=call.data.get("notes"),
             )
         except ValueError as err:
@@ -263,6 +319,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
 
     async def handle_upsert_serialized_part(call: ServiceCall) -> None:
         rt = _resolve_target_runtime(hass, call)
+        actor = await _async_resolve_actor_name(hass, call)
         try:
             await rt.db.async_upsert_serialized_part(
                 sku=call.data["sku"],
@@ -278,7 +335,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 tsn=call.data.get("tsn"),
                 tso=call.data.get("tso"),
                 unit_cost=call.data.get("unit_cost", 0.0),
-                user_name=call.data.get("user_name"),
+                user_name=actor,
                 notes=call.data.get("notes"),
             )
         except ValueError as err:
@@ -286,9 +343,10 @@ def _async_register_services(hass: HomeAssistant) -> None:
         await rt.coordinator.async_request_refresh()
 
     async def handle_set_serialized_part_status(call: ServiceCall) -> None:
-        if call.data["status"] == "scrapped":
-            await _async_require_admin(hass, call)
         rt = _resolve_target_runtime(hass, call)
+        if call.data["status"] == "scrapped":
+            await _async_require_admin(hass, rt, call)
+        actor = await _async_resolve_actor_name(hass, call)
         try:
             await rt.db.async_set_serialized_part_status(
                 sku=call.data["sku"],
@@ -302,7 +360,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 exp_date=call.data.get("exp_date"),
                 tsn=call.data.get("tsn"),
                 tso=call.data.get("tso"),
-                user_name=call.data.get("user_name"),
+                user_name=actor,
                 notes=call.data.get("notes"),
             )
         except ValueError as err:
@@ -310,14 +368,15 @@ def _async_register_services(hass: HomeAssistant) -> None:
         await rt.coordinator.async_request_refresh()
 
     async def handle_delete_serialized_part(call: ServiceCall) -> None:
-        await _async_require_admin(hass, call)
         rt = _resolve_target_runtime(hass, call)
+        await _async_require_admin(hass, rt, call)
+        actor = await _async_resolve_actor_name(hass, call)
         try:
             await rt.db.async_delete_serialized_part(
                 sku=call.data["sku"],
                 serial_num=call.data["serial_num"],
                 force_purge=call.data.get("force_purge", False),
-                user_name=call.data.get("user_name"),
+                user_name=actor,
                 notes=call.data.get("notes"),
             )
         except ValueError as err:
@@ -352,11 +411,12 @@ def _async_register_services(hass: HomeAssistant) -> None:
 
     async def handle_checkout_tool(call: ServiceCall) -> None:
         rt = _resolve_target_runtime(hass, call)
+        actor = await _async_resolve_actor_name(hass, call)
         try:
             await rt.db.async_set_tool_checkout(
                 tool_num=call.data["tool_num"],
                 checked_out=True,
-                user_name=call.data.get("user_name"),
+                user_name=actor,
                 target=call.data.get("target"),
                 wo_number=call.data.get("wo_number"),
                 current_location_code=call.data.get("current_location_code"),
@@ -369,11 +429,12 @@ def _async_register_services(hass: HomeAssistant) -> None:
 
     async def handle_checkin_tool(call: ServiceCall) -> None:
         rt = _resolve_target_runtime(hass, call)
+        actor = await _async_resolve_actor_name(hass, call)
         try:
             await rt.db.async_set_tool_checkout(
                 tool_num=call.data["tool_num"],
                 checked_out=False,
-                user_name=call.data.get("user_name"),
+                user_name=actor,
                 current_location_code=call.data.get("current_location_code"),
                 return_to_home_location=call.data.get("return_to_home_location", True),
                 cascade_subtools=call.data.get("cascade_subtools", True),
@@ -384,9 +445,10 @@ def _async_register_services(hass: HomeAssistant) -> None:
         await rt.coordinator.async_request_refresh()
 
     async def handle_set_tool_status(call: ServiceCall) -> None:
-        if call.data["status"] == "retired":
-            await _async_require_admin(hass, call)
         rt = _resolve_target_runtime(hass, call)
+        if call.data["status"] == "retired":
+            await _async_require_admin(hass, rt, call)
+        actor = await _async_resolve_actor_name(hass, call)
         try:
             await rt.db.async_set_tool_status(
                 tool_num=call.data["tool_num"],
@@ -395,7 +457,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 cal_due_date=call.data.get("cal_due_date"),
                 reset_cal_from_today=call.data.get("reset_cal_from_today", False),
                 cert_ref=call.data.get("cert_ref"),
-                user_name=call.data.get("user_name"),
+                user_name=actor,
                 notes=call.data.get("notes"),
             )
         except ValueError as err:
@@ -403,13 +465,14 @@ def _async_register_services(hass: HomeAssistant) -> None:
         await rt.coordinator.async_request_refresh()
 
     async def handle_delete_tool(call: ServiceCall) -> None:
-        await _async_require_admin(hass, call)
         rt = _resolve_target_runtime(hass, call)
+        await _async_require_admin(hass, rt, call)
+        actor = await _async_resolve_actor_name(hass, call)
         try:
             await rt.db.async_delete_tool(
                 tool_num=call.data["tool_num"],
                 force_purge=call.data.get("force_purge", False),
-                user_name=call.data.get("user_name"),
+                user_name=actor,
                 notes=call.data.get("notes"),
             )
         except ValueError as err:
@@ -418,6 +481,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
 
     async def handle_create_wo(call: ServiceCall) -> None:
         rt = _resolve_target_runtime(hass, call)
+        actor = await _async_resolve_actor_name(hass, call)
         try:
             await rt.db.async_create_work_order(
                 wo_number=call.data["wo_number"],
@@ -425,11 +489,59 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 asset_identifier=call.data.get("asset_identifier"),
                 client_name=call.data.get("client_name"),
                 due_date=call.data.get("due_date"),
+                user_name=actor,
                 notes=call.data.get("notes"),
             )
         except Exception as err:
             raise HomeAssistantError(str(err)) from err
         await rt.coordinator.async_request_refresh()
+
+    async def handle_set_wo_status(call: ServiceCall) -> None:
+        rt = _resolve_target_runtime(hass, call)
+        actor = await _async_resolve_actor_name(hass, call)
+        try:
+            await rt.db.async_set_work_order_status(
+                wo_number=call.data["wo_number"],
+                status=call.data["status"],
+                meter_out=call.data.get("meter_out"),
+                user_name=actor,
+                notes=call.data.get("notes"),
+            )
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
+        await rt.coordinator.async_request_refresh()
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_UPSERT_USER,
+        handle_upsert_user,
+        schema=vol.Schema(
+            {
+                vol.Optional("entry_id"): cv.string,
+                vol.Required("username"): cv.string,
+                vol.Required("display_name"): cv.string,
+                vol.Optional("role", default="tech"): vol.In(VALID_USER_ROLES),
+                vol.Optional("pin"): cv.string,
+                vol.Optional("badge_uid"): cv.string,
+                vol.Optional("cert_ref"): cv.string,
+                vol.Optional("active", default=True): cv.boolean,
+                vol.Optional("admin_pin"): cv.string,
+            }
+        ),
+    )
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_DELETE_USER,
+        handle_delete_user,
+        schema=vol.Schema(
+            {
+                vol.Optional("entry_id"): cv.string,
+                vol.Required("username"): cv.string,
+                vol.Optional("admin_pin"): cv.string,
+            }
+        ),
+    )
 
     hass.services.async_register(
         DOMAIN,
@@ -487,6 +599,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 vol.Required("sku"): cv.string,
                 vol.Optional("force_purge", default=False): cv.boolean,
                 vol.Optional("user_name"): cv.string,
+                vol.Optional("admin_pin"): cv.string,
                 vol.Optional("notes"): cv.string,
             }
         ),
@@ -522,6 +635,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 vol.Required("sku"): cv.string,
                 vol.Required("mpn"): cv.string,
                 vol.Optional("manufacturer"): cv.string,
+                vol.Optional("admin_pin"): cv.string,
             }
         ),
     )
@@ -538,6 +652,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 vol.Optional("source_manufacturer", default=""): cv.string,
                 vol.Optional("keep_source_min_as_mpn_min", default=False): cv.boolean,
                 vol.Optional("user_name"): cv.string,
+                vol.Optional("admin_pin"): cv.string,
                 vol.Optional("notes"): cv.string,
             }
         ),
@@ -558,6 +673,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 vol.Optional("reorder_qty", default=0): vol.Coerce(float),
                 vol.Optional("move_matching_stock", default=True): cv.boolean,
                 vol.Optional("user_name"): cv.string,
+                vol.Optional("admin_pin"): cv.string,
                 vol.Optional("notes"): cv.string,
             }
         ),
@@ -608,6 +724,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 vol.Optional("tsn"): vol.Coerce(float),
                 vol.Optional("tso"): vol.Coerce(float),
                 vol.Optional("user_name"): cv.string,
+                vol.Optional("admin_pin"): cv.string,
                 vol.Optional("notes"): cv.string,
             }
         ),
@@ -624,6 +741,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 vol.Required("serial_num"): cv.string,
                 vol.Optional("force_purge", default=False): cv.boolean,
                 vol.Optional("user_name"): cv.string,
+                vol.Optional("admin_pin"): cv.string,
                 vol.Optional("notes"): cv.string,
             }
         ),
@@ -706,6 +824,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 vol.Optional("reset_cal_from_today", default=False): cv.boolean,
                 vol.Optional("cert_ref"): cv.string,
                 vol.Optional("user_name"): cv.string,
+                vol.Optional("admin_pin"): cv.string,
                 vol.Optional("notes"): cv.string,
             }
         ),
@@ -721,6 +840,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 vol.Required("tool_num"): cv.string,
                 vol.Optional("force_purge", default=False): cv.boolean,
                 vol.Optional("user_name"): cv.string,
+                vol.Optional("admin_pin"): cv.string,
                 vol.Optional("notes"): cv.string,
             }
         ),
@@ -738,6 +858,23 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 vol.Optional("asset_identifier"): cv.string,
                 vol.Optional("client_name"): cv.string,
                 vol.Optional("due_date"): cv.string,
+                vol.Optional("user_name"): cv.string,
+                vol.Optional("notes"): cv.string,
+            }
+        ),
+    )
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SET_WORK_ORDER_STATUS,
+        handle_set_wo_status,
+        schema=vol.Schema(
+            {
+                vol.Optional("entry_id"): cv.string,
+                vol.Required("wo_number"): cv.string,
+                vol.Required("status"): vol.In(VALID_WO_STATUSES),
+                vol.Optional("meter_out"): vol.Coerce(float),
+                vol.Optional("user_name"): cv.string,
                 vol.Optional("notes"): cv.string,
             }
         ),
