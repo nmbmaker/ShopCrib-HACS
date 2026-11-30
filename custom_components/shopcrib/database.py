@@ -167,14 +167,26 @@ CREATE INDEX IF NOT EXISTS idx_sp_status ON serialized_parts(status);
 
 CREATE TABLE IF NOT EXISTS tools (
     id TEXT PRIMARY KEY,
-    item_id TEXT REFERENCES items(id) ON DELETE SET NULL,
+    tool_num TEXT NOT NULL UNIQUE,
+    parent_tool_id TEXT REFERENCES tools(id) ON DELETE SET NULL,
+    is_kit INTEGER NOT NULL DEFAULT 0,
     name TEXT NOT NULL,
-    serial_num TEXT UNIQUE,
+    manufacturer TEXT,
+    mpn TEXT,
+    serial_num TEXT,
+    consumable_sku TEXT,
+    consumable_item_id TEXT REFERENCES items(id) ON DELETE SET NULL,
     barcode TEXT,
     nfc_uid TEXT,
-    location_id TEXT REFERENCES locations(id) ON DELETE SET NULL,
+    home_location_id TEXT REFERENCES locations(id) ON DELETE SET NULL,
+    current_location_id TEXT REFERENCES locations(id) ON DELETE SET NULL,
+    owner TEXT,
+    home_base TEXT,
     status TEXT NOT NULL DEFAULT 'available',
     checked_out_by TEXT,
+    checked_out_target TEXT,
+    checked_out_asset_id TEXT REFERENCES assets(id) ON DELETE SET NULL,
+    checked_out_wo_id TEXT REFERENCES work_orders(id) ON DELETE SET NULL,
     checked_out_at TEXT,
     cal_due_date TEXT,
     cal_interval_days INTEGER,
@@ -182,6 +194,10 @@ CREATE TABLE IF NOT EXISTS tools (
     notes TEXT,
     updated_at TEXT NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS idx_tools_parent ON tools(parent_tool_id);
+CREATE INDEX IF NOT EXISTS idx_tools_sn ON tools(serial_num);
+CREATE INDEX IF NOT EXISTS idx_tools_status ON tools(status);
 
 CREATE TABLE IF NOT EXISTS wo_tasks (
     id TEXT PRIMARY KEY,
@@ -271,13 +287,25 @@ class ShopCribDatabase:
         await self._conn.execute("PRAGMA journal_mode=WAL;")
         await self._conn.execute("PRAGMA synchronous=NORMAL;")
         await self._conn.execute("PRAGMA foreign_keys=ON;")
-        await self._conn.executescript(SCHEMA_V1_SQL)
 
+        # Check existing schema version BEFORE running SCHEMA_V1_SQL so v6 tools rebuild works cleanly
         async with self._conn.execute(
-            "SELECT MAX(version) AS ver FROM schema_version"
-        ) as cursor:
-            row = await cursor.fetchone()
-            current_ver = row["ver"] if row and row["ver"] is not None else 0
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='schema_version'"
+        ) as cur:
+            has_ver_table = await cur.fetchone() is not None
+
+        current_ver = 0
+        if has_ver_table:
+            async with self._conn.execute(
+                "SELECT MAX(version) AS ver FROM schema_version"
+            ) as cursor:
+                row = await cursor.fetchone()
+                current_ver = row["ver"] if row and row["ver"] is not None else 0
+
+        if 0 < current_ver < 6:
+            await self._async_migrate_tools_to_v6()
+
+        await self._conn.executescript(SCHEMA_V1_SQL)
 
         if current_ver < 1:
             await self._conn.execute(
@@ -362,10 +390,91 @@ class ShopCribDatabase:
                 (_utc_now(),),
             )
 
+        if current_ver < 6:
+            await self._conn.execute(
+                "INSERT INTO schema_version (version, applied_at) VALUES (6, ?)",
+                (_utc_now(),),
+            )
+
         await self._conn.commit()
         _LOGGER.debug(
             "ShopCrib SQLite initialized at %s (v%s)", self._db_path, SCHEMA_VERSION
         )
+
+    async def _async_migrate_tools_to_v6(self) -> None:
+        """Rebuild legacy tools table so serial_num is optional and tool_num is the primary control number."""
+        async with self.conn.execute("PRAGMA table_info(tools)") as cur:
+            cols = {r["name"] for r in await cur.fetchall()}
+        if not cols or "tool_num" in cols:
+            return
+
+        _LOGGER.info("Migrating ShopCrib tools table to Schema v6 (Tool Control Numbers & Kits)")
+        await self.conn.execute("PRAGMA foreign_keys=OFF;")
+        await self.conn.executescript(
+            """
+            CREATE TABLE tools_v6 (
+                id TEXT PRIMARY KEY,
+                tool_num TEXT NOT NULL UNIQUE,
+                parent_tool_id TEXT REFERENCES tools_v6(id) ON DELETE SET NULL,
+                is_kit INTEGER NOT NULL DEFAULT 0,
+                name TEXT NOT NULL,
+                manufacturer TEXT,
+                mpn TEXT,
+                serial_num TEXT,
+                consumable_sku TEXT,
+                consumable_item_id TEXT REFERENCES items(id) ON DELETE SET NULL,
+                barcode TEXT,
+                nfc_uid TEXT,
+                home_location_id TEXT REFERENCES locations(id) ON DELETE SET NULL,
+                current_location_id TEXT REFERENCES locations(id) ON DELETE SET NULL,
+                owner TEXT,
+                home_base TEXT,
+                status TEXT NOT NULL DEFAULT 'available',
+                checked_out_by TEXT,
+                checked_out_target TEXT,
+                checked_out_asset_id TEXT REFERENCES assets(id) ON DELETE SET NULL,
+                checked_out_wo_id TEXT REFERENCES work_orders(id) ON DELETE SET NULL,
+                checked_out_at TEXT,
+                cal_due_date TEXT,
+                cal_interval_days INTEGER,
+                cert_ref TEXT,
+                notes TEXT,
+                updated_at TEXT NOT NULL
+            );
+
+            INSERT INTO tools_v6 (
+                id, tool_num, is_kit, name, serial_num, consumable_item_id,
+                barcode, nfc_uid, home_location_id, current_location_id,
+                status, checked_out_by, checked_out_at,
+                cal_due_date, cal_interval_days, cert_ref, notes, updated_at
+            )
+            SELECT
+                id,
+                COALESCE(NULLIF(serial_num, ''), 'TC-' || UPPER(SUBSTR(id, 1, 6))),
+                0,
+                name,
+                serial_num,
+                item_id,
+                barcode,
+                nfc_uid,
+                location_id,
+                location_id,
+                status,
+                checked_out_by,
+                checked_out_at,
+                cal_due_date,
+                cal_interval_days,
+                cert_ref,
+                notes,
+                updated_at
+            FROM tools;
+
+            DROP TABLE tools;
+            ALTER TABLE tools_v6 RENAME TO tools;
+            """
+        )
+        await self.conn.commit()
+        await self.conn.execute("PRAGMA foreign_keys=ON;")
 
     async def async_close(self) -> None:
         """Close the SQLite connection cleanly."""
@@ -457,7 +566,6 @@ class ShopCribDatabase:
             ) as cur:
                 total_qty = float((await cur.fetchone())["total"])
 
-        # Also check if any individual approved MPN has its own brand-specific min_qty shortage
         async with self.conn.execute(
             """
             SELECT COUNT(*) AS cnt FROM item_mpns m
@@ -582,6 +690,12 @@ class ShopCribDatabase:
                     now,
                 ),
             )
+
+        # Automatically link any tools referencing this consumable SKU!
+        await self.conn.execute(
+            "UPDATE tools SET consumable_item_id = ? WHERE UPPER(COALESCE(consumable_sku, '')) = ?",
+            (item_id, sku_clean),
+        )
 
         await self.conn.commit()
         return item_id
@@ -807,7 +921,8 @@ class ShopCribDatabase:
             "UPDATE transactions SET item_id = ? WHERE item_id = ?", (tgt_id, src_id)
         )
         await self.conn.execute(
-            "UPDATE tools SET item_id = ? WHERE item_id = ?", (tgt_id, src_id)
+            "UPDATE tools SET consumable_item_id = ?, consumable_sku = ? WHERE consumable_item_id = ?",
+            (tgt_id, tgt_clean, src_id),
         )
 
         async with self.conn.execute(
@@ -1091,10 +1206,6 @@ class ShopCribDatabase:
                 if wo_row:
                     wo_id = wo_row["id"]
 
-        # ------------------------------------------------------------------
-        # PATH A: RECEIVING / ADDING STOCK (delta > 0)
-        # Never mixes different MPNs into the same lot row!
-        # ------------------------------------------------------------------
         if delta > 0:
             if lot_number:
                 async with self.conn.execute(
@@ -1187,11 +1298,6 @@ class ShopCribDatabase:
                 ),
             )
 
-        # ------------------------------------------------------------------
-        # PATH B: DEDUCTING / CONSUMING STOCK (delta < 0)
-        # - Specific MPN requested: strictly enforces that brand's stock!
-        # - Only internal SKU given: FEFO cascades across all brands!
-        # ------------------------------------------------------------------
         else:
             needed = abs(delta)
 
@@ -1613,7 +1719,6 @@ class ShopCribDatabase:
                     f"Serialized part '{sku_clean}' S/N '{sn_clean}' not found in ShopCrib"
                 )
 
-        # If caller explicitly passed an MPN (not the internal SKU), verify S/N matches that MPN!
         if matched_mpn and row["cur_mpn"] and row["cur_mpn"].upper() != matched_mpn:
             raise ValueError(
                 f"Brand mismatch: S/N '{sn_clean}' is MPN '{row['cur_mpn']}', not requested MPN '{matched_mpn}'"
@@ -1726,7 +1831,7 @@ class ShopCribDatabase:
             """
             INSERT INTO transactions (
                 op_id, item_id, part_id, wo_id, action, delta_qty, user_name, notes, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 tx_id,
@@ -1856,42 +1961,151 @@ class ShopCribDatabase:
         return {"status": "ok", "sku": sku_clean, "serial_num": sn_clean, "mode": mode}
 
     # ---------------------------------------------------------------------
-    # Tool Crib, Status Lifecycle & Calibration Operations
+    # Tool Crib, Kits/Sub-Tools, Loaned Ownership, Locations & Calibrations
     # ---------------------------------------------------------------------
+
+    async def _async_resolve_tool(self, tool_num_or_sn: str) -> aiosqlite.Row:
+        """Resolve a tool by internal Tool Control Number (primary) or Serial Number (fallback)."""
+        code = tool_num_or_sn.strip().upper()
+        async with self.conn.execute(
+            "SELECT * FROM tools WHERE tool_num = ?", (code,)
+        ) as cur:
+            row = await cur.fetchone()
+            if row:
+                return row
+
+        async with self.conn.execute(
+            "SELECT * FROM tools WHERE UPPER(COALESCE(serial_num, '')) = ?", (code,)
+        ) as cur:
+            matches = await cur.fetchall()
+            if len(matches) == 1:
+                return matches[0]
+            if len(matches) > 1:
+                tnums = ", ".join(r["tool_num"] for r in matches)
+                raise ValueError(
+                    f"Multiple tools share serial '{code}' ({tnums}); specify exact tool_num"
+                )
+        raise ValueError(f"Tool Control # '{code}' was not found in ShopCrib")
 
     async def async_upsert_tool(
         self,
         *,
+        tool_num: str,
         name: str,
-        serial_num: str,
+        is_kit: bool = False,
+        parent_tool_num: str | None = None,
+        manufacturer: str | None = None,
+        mpn: str | None = None,
+        serial_num: str | None = None,
+        consumable_sku: str | None = None,
+        home_location_code: str | None = None,
+        current_location_code: str | None = None,
+        owner: str | None = None,
+        home_base: str | None = None,
         cal_due_date: str | None = None,
         cal_interval_days: int | None = None,
         barcode: str | None = None,
         cert_ref: str | None = None,
         notes: str | None = None,
     ) -> str:
-        """Register or update a serialized tool."""
+        """Register or update a tool, master kit, or sub-kit tool by internal Tool Control Number."""
         now = _utc_now()
-        sn_clean = serial_num.strip().upper()
+        tn_clean = tool_num.strip().upper()
+        sn_clean = serial_num.strip().upper() if serial_num and serial_num.strip() else None
+        mpn_clean = mpn.strip().upper() if mpn and mpn.strip() else None
+        mfg_clean = manufacturer.strip() if manufacturer and manufacturer.strip() else None
+        cons_clean = (
+            consumable_sku.strip().upper()
+            if consumable_sku and consumable_sku.strip()
+            else None
+        )
+        owner_clean = owner.strip() if owner and owner.strip() else None
+        base_clean = home_base.strip().upper() if home_base and home_base.strip() else None
+
+        parent_id: str | None = None
+        if parent_tool_num and parent_tool_num.strip():
+            p_clean = parent_tool_num.strip().upper()
+            if p_clean == tn_clean:
+                raise ValueError("A tool cannot be its own parent kit")
+            async with self.conn.execute(
+                "SELECT id FROM tools WHERE tool_num = ?", (p_clean,)
+            ) as cur:
+                p_row = await cur.fetchone()
+                if not p_row:
+                    raise ValueError(
+                        f"Parent Kit '{p_clean}' does not exist; create the master kit first"
+                    )
+                parent_id = p_row["id"]
+                await self.conn.execute(
+                    "UPDATE tools SET is_kit = 1, updated_at = ? WHERE id = ?",
+                    (now, parent_id),
+                )
+
+        cons_item_id: str | None = None
+        if cons_clean:
+            try:
+                c_row, _, _ = await self._async_resolve_item_or_mpn(cons_clean)
+                cons_item_id = c_row["id"]
+            except ValueError:
+                # Allow storing consumable P/N text even if not yet created in items catalog!
+                cons_item_id = None
+
+        home_loc_id = await self._async_resolve_or_create_location(
+            home_location_code, now
+        )
+        cur_loc_id = await self._async_resolve_or_create_location(
+            current_location_code, now
+        )
+
         async with self.conn.execute(
-            "SELECT id, status FROM tools WHERE serial_num = ?", (sn_clean,)
+            "SELECT * FROM tools WHERE tool_num = ?", (tn_clean,)
         ) as cur:
             row = await cur.fetchone()
 
         if row:
             tool_id = row["id"]
             next_status = "available" if row["status"] == "retired" else row["status"]
+            eff_home_loc = home_loc_id or row["home_location_id"]
+            eff_cur_loc = cur_loc_id or row["current_location_id"] or eff_home_loc
+            eff_is_kit = 1 if (is_kit or row["is_kit"]) else 0
+
             await self.conn.execute(
                 """
                 UPDATE tools
-                SET name = ?, cal_due_date = COALESCE(?, cal_due_date),
+                SET parent_tool_id = COALESCE(?, parent_tool_id),
+                    is_kit = ?,
+                    name = ?,
+                    manufacturer = COALESCE(?, manufacturer),
+                    mpn = COALESCE(?, mpn),
+                    serial_num = COALESCE(?, serial_num),
+                    consumable_sku = COALESCE(?, consumable_sku),
+                    consumable_item_id = COALESCE(?, consumable_item_id),
+                    home_location_id = ?,
+                    current_location_id = ?,
+                    owner = COALESCE(?, owner),
+                    home_base = COALESCE(?, home_base),
+                    cal_due_date = COALESCE(?, cal_due_date),
                     cal_interval_days = COALESCE(?, cal_interval_days),
-                    barcode = COALESCE(?, barcode), cert_ref = COALESCE(?, cert_ref),
-                    notes = COALESCE(?, notes), status = ?, updated_at = ?
+                    barcode = COALESCE(?, barcode),
+                    cert_ref = COALESCE(?, cert_ref),
+                    notes = COALESCE(?, notes),
+                    status = ?,
+                    updated_at = ?
                 WHERE id = ?
                 """,
                 (
+                    parent_id,
+                    eff_is_kit,
                     name,
+                    mfg_clean,
+                    mpn_clean,
+                    sn_clean,
+                    cons_clean,
+                    cons_item_id,
+                    eff_home_loc,
+                    eff_cur_loc,
+                    owner_clean,
+                    base_clean,
                     cal_due_date,
                     cal_interval_days,
                     barcode,
@@ -1904,20 +2118,34 @@ class ShopCribDatabase:
             )
         else:
             tool_id = str(uuid.uuid4())
+            eff_cur_loc = cur_loc_id or home_loc_id
             await self.conn.execute(
                 """
                 INSERT INTO tools (
-                    id, name, serial_num, cal_due_date, cal_interval_days,
-                    barcode, cert_ref, notes, status, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'available', ?)
+                    id, tool_num, parent_tool_id, is_kit, name, manufacturer, mpn,
+                    serial_num, consumable_sku, consumable_item_id, barcode,
+                    home_location_id, current_location_id, owner, home_base,
+                    cal_due_date, cal_interval_days, cert_ref, notes, status, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'available', ?)
                 """,
                 (
                     tool_id,
+                    tn_clean,
+                    parent_id,
+                    1 if is_kit else 0,
                     name,
+                    mfg_clean,
+                    mpn_clean,
                     sn_clean,
+                    cons_clean,
+                    cons_item_id,
+                    barcode,
+                    home_loc_id,
+                    eff_cur_loc,
+                    owner_clean,
+                    base_clean,
                     cal_due_date,
                     cal_interval_days,
-                    barcode,
                     cert_ref,
                     notes,
                     now,
@@ -1930,76 +2158,256 @@ class ShopCribDatabase:
     async def async_set_tool_checkout(
         self,
         *,
-        serial_num: str,
+        tool_num: str,
         checked_out: bool,
         user_name: str | None = None,
+        target: str | None = None,
+        wo_number: str | None = None,
+        current_location_code: str | None = None,
+        return_to_home_location: bool = True,
+        cascade_subtools: bool = True,
         notes: str | None = None,
-    ) -> None:
-        """Check a tool out of or back into the crib (with non-serviceable lockout)."""
+    ) -> dict[str, Any]:
+        """Check a tool or kit out to a person + aircraft/vehicle/area, or check it back in."""
         now = _utc_now()
-        sn_clean = serial_num.strip().upper()
-        async with self.conn.execute(
-            "SELECT id, status FROM tools WHERE serial_num = ?",
-            (sn_clean,),
-        ) as cur:
-            row = await cur.fetchone()
-            if not row:
-                raise ValueError(f"Tool with serial '{sn_clean}' not found")
-            tool_id = row["id"]
-            cur_status = row["status"]
+        row = await self._async_resolve_tool(tool_num)
+        tool_id = row["id"]
+        tn_clean = row["tool_num"]
+        cur_status = row["status"]
+        is_kit = bool(row["is_kit"])
 
         if checked_out:
             if cur_status in ("damaged", "lost", "out_for_cal", "retired"):
                 raise ValueError(
-                    f"Cannot check out tool '{sn_clean}': current status is '{cur_status}'"
+                    f"Cannot check out '{tn_clean}': current status is '{cur_status}'"
                 )
+
+            # Kit FOD & Serviceability Guardrail: block kit checkout if any sub-tool inside is down!
+            subtools: list[aiosqlite.Row] = []
+            if is_kit and cascade_subtools:
+                async with self.conn.execute(
+                    "SELECT * FROM tools WHERE parent_tool_id = ? AND status != 'retired'",
+                    (tool_id,),
+                ) as cur:
+                    subtools = await cur.fetchall()
+                down_subs = [
+                    f"{s['tool_num']} ({s['status']})"
+                    for s in subtools
+                    if s["status"] in ("damaged", "lost", "out_for_cal")
+                ]
+                if down_subs:
+                    raise ValueError(
+                        f"Kit '{tn_clean}' cannot be checked out — incomplete/down sub-tools: {', '.join(down_subs)}"
+                    )
+
+            who = (user_name or "Shop Floor").strip()
+            tgt_clean = target.strip() if target and target.strip() else None
+
+            asset_id: str | None = None
+            if tgt_clean:
+                async with self.conn.execute(
+                    "SELECT id FROM assets WHERE identifier = ?", (tgt_clean.upper(),)
+                ) as cur:
+                    a_row = await cur.fetchone()
+                    if a_row:
+                        asset_id = a_row["id"]
+
+            wo_id: str | None = None
+            if wo_number and wo_number.strip():
+                async with self.conn.execute(
+                    "SELECT id, asset_id FROM work_orders WHERE wo_number = ?",
+                    (wo_number.strip().upper(),),
+                ) as cur:
+                    wo_row = await cur.fetchone()
+                    if wo_row:
+                        wo_id = wo_row["id"]
+                        asset_id = asset_id or wo_row["asset_id"]
+
+            cur_loc_id = await self._async_resolve_or_create_location(
+                current_location_code, now
+            )
+
             await self.conn.execute(
                 """
                 UPDATE tools
-                SET status = 'checked_out', checked_out_by = ?, checked_out_at = ?, updated_at = ?
+                SET status = 'checked_out',
+                    checked_out_by = ?,
+                    checked_out_target = ?,
+                    checked_out_asset_id = ?,
+                    checked_out_wo_id = ?,
+                    checked_out_at = ?,
+                    current_location_id = COALESCE(?, current_location_id),
+                    updated_at = ?
                 WHERE id = ?
                 """,
-                (user_name or "Shop Floor", now, now, tool_id),
+                (who, tgt_clean, asset_id, wo_id, now, cur_loc_id, now, tool_id),
             )
-            action = "checkout_tool"
-        else:
-            if cur_status == "retired":
-                raise ValueError(
-                    f"Tool '{sn_clean}' is retired; use set_tool_status to restore it"
-                )
+
+            # Cascade checkout down to available sub-tools inside the kit
+            cascaded = 0
+            for sub in subtools:
+                if sub["status"] == "available":
+                    await self.conn.execute(
+                        """
+                        UPDATE tools
+                        SET status = 'checked_out',
+                            checked_out_by = ?,
+                            checked_out_target = ?,
+                            checked_out_asset_id = ?,
+                            checked_out_wo_id = ?,
+                            checked_out_at = ?,
+                            current_location_id = COALESCE(?, current_location_id),
+                            updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            who,
+                            tgt_clean,
+                            asset_id,
+                            wo_id,
+                            now,
+                            cur_loc_id,
+                            now,
+                            sub["id"],
+                        ),
+                    )
+                    cascaded += 1
+
+            tgt_note = f" -> {tgt_clean}" if tgt_clean else ""
             await self.conn.execute(
                 """
-                UPDATE tools
-                SET status = 'available', checked_out_by = NULL, checked_out_at = NULL, updated_at = ?
-                WHERE id = ?
+                INSERT INTO transactions (op_id, tool_id, wo_id, action, user_name, notes, created_at)
+                VALUES (?, ?, ?, 'checkout_tool', ?, ?, ?)
                 """,
-                (now, tool_id),
+                (
+                    str(uuid.uuid4()),
+                    tool_id,
+                    wo_id,
+                    who,
+                    notes or f"Checked out {tn_clean}{tgt_note}",
+                    now,
+                ),
             )
-            action = "checkin_tool"
+            await self.conn.commit()
+            return {
+                "status": "ok",
+                "tool_num": tn_clean,
+                "checked_out_by": who,
+                "target": tgt_clean,
+                "cascaded_subtools": cascaded,
+            }
+
+        # CHECK-IN PATH
+        if cur_status == "retired":
+            raise ValueError(
+                f"Tool '{tn_clean}' is retired; use set_tool_status to restore it"
+            )
+
+        override_loc_id = await self._async_resolve_or_create_location(
+            current_location_code, now
+        )
+        next_loc_id = (
+            override_loc_id
+            if override_loc_id
+            else (
+                row["home_location_id"]
+                if return_to_home_location
+                else row["current_location_id"]
+            )
+        )
+
+        kit_who = row["checked_out_by"]
+        kit_target = row["checked_out_target"]
+
+        await self.conn.execute(
+            """
+            UPDATE tools
+            SET status = 'available',
+                checked_out_by = NULL,
+                checked_out_target = NULL,
+                checked_out_asset_id = NULL,
+                checked_out_wo_id = NULL,
+                checked_out_at = NULL,
+                current_location_id = ?,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (next_loc_id, now, tool_id),
+        )
+
+        # Cascade check-in ONLY to sub-tools checked out with this kit (leaves separately pulled or lost/damaged sub-tools flagged!)
+        cascaded_in = 0
+        if is_kit and cascade_subtools:
+            async with self.conn.execute(
+                "SELECT * FROM tools WHERE parent_tool_id = ? AND status = 'checked_out'",
+                (tool_id,),
+            ) as cur:
+                out_subs = await cur.fetchall()
+            for sub in out_subs:
+                if (
+                    sub["checked_out_by"] == kit_who
+                    and sub["checked_out_target"] == kit_target
+                ):
+                    sub_loc = (
+                        override_loc_id
+                        if override_loc_id
+                        else (
+                            sub["home_location_id"]
+                            if return_to_home_location
+                            else sub["current_location_id"]
+                        )
+                    )
+                    await self.conn.execute(
+                        """
+                        UPDATE tools
+                        SET status = 'available',
+                            checked_out_by = NULL,
+                            checked_out_target = NULL,
+                            checked_out_asset_id = NULL,
+                            checked_out_wo_id = NULL,
+                            checked_out_at = NULL,
+                            current_location_id = ?,
+                            updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (sub_loc, now, sub["id"]),
+                    )
+                    cascaded_in += 1
 
         await self.conn.execute(
             """
             INSERT INTO transactions (op_id, tool_id, action, user_name, notes, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, 'checkin_tool', ?, ?, ?)
             """,
-            (str(uuid.uuid4()), tool_id, action, user_name, notes, now),
+            (
+                str(uuid.uuid4()),
+                tool_id,
+                user_name,
+                notes or f"Checked in {tn_clean}",
+                now,
+            ),
         )
         await self.conn.commit()
+        return {
+            "status": "ok",
+            "tool_num": tn_clean,
+            "cascaded_subtools": cascaded_in,
+        }
 
     async def async_set_tool_status(
         self,
         *,
-        serial_num: str,
+        tool_num: str,
         status: str,
+        current_location_code: str | None = None,
         cal_due_date: str | None = None,
         reset_cal_from_today: bool = False,
         cert_ref: str | None = None,
         user_name: str | None = None,
         notes: str | None = None,
     ) -> dict[str, Any]:
-        """Set tool operational status (available, out_for_cal, damaged, lost, retired)."""
+        """Set tool operational status (available, out_for_cal, damaged, lost, retired) & location."""
         now = _utc_now()
-        sn_clean = serial_num.strip().upper()
         status_clean = status.strip().lower()
 
         if status_clean not in VALID_TOOL_STATUSES:
@@ -2007,15 +2415,10 @@ class ShopCribDatabase:
                 f"Invalid tool status '{status_clean}'. Expected one of: {', '.join(VALID_TOOL_STATUSES)}"
             )
 
-        async with self.conn.execute(
-            "SELECT id, cal_due_date, cal_interval_days FROM tools WHERE serial_num = ?",
-            (sn_clean,),
-        ) as cur:
-            row = await cur.fetchone()
-            if not row:
-                raise ValueError(f"Tool with serial '{sn_clean}' not found")
-            tool_id = row["id"]
-            interval = row["cal_interval_days"]
+        row = await self._async_resolve_tool(tool_num)
+        tool_id = row["id"]
+        tn_clean = row["tool_num"]
+        interval = row["cal_interval_days"]
 
         next_cal_date = cal_due_date
         if reset_cal_from_today and not next_cal_date:
@@ -2025,8 +2428,15 @@ class ShopCribDatabase:
                 ).isoformat()
             else:
                 raise ValueError(
-                    f"Tool '{sn_clean}' has no cal_interval_days configured to auto-calculate next due date"
+                    f"Tool '{tn_clean}' has no cal_interval_days configured to auto-calculate next due date"
                 )
+
+        cur_loc_id = await self._async_resolve_or_create_location(
+            current_location_code, now
+        )
+        if status_clean == "available" and cur_loc_id is None:
+            # Returning to serviceable defaults current location back to home crib slot unless overridden
+            cur_loc_id = row["home_location_id"]
 
         if status_clean == "checked_out":
             await self.conn.execute(
@@ -2035,13 +2445,23 @@ class ShopCribDatabase:
                 SET status = 'checked_out',
                     checked_out_by = COALESCE(?, checked_out_by, 'Shop Floor'),
                     checked_out_at = COALESCE(checked_out_at, ?),
+                    current_location_id = COALESCE(?, current_location_id),
                     cal_due_date = COALESCE(?, cal_due_date),
                     cert_ref = COALESCE(?, cert_ref),
                     notes = COALESCE(?, notes),
                     updated_at = ?
                 WHERE id = ?
                 """,
-                (user_name, now, next_cal_date, cert_ref, notes, now, tool_id),
+                (
+                    user_name,
+                    now,
+                    cur_loc_id,
+                    next_cal_date,
+                    cert_ref,
+                    notes,
+                    now,
+                    tool_id,
+                ),
             )
         else:
             clear_notes = "" if status_clean == "available" and notes is None else None
@@ -2050,7 +2470,11 @@ class ShopCribDatabase:
                 UPDATE tools
                 SET status = ?,
                     checked_out_by = NULL,
+                    checked_out_target = NULL,
+                    checked_out_asset_id = NULL,
+                    checked_out_wo_id = NULL,
                     checked_out_at = NULL,
+                    current_location_id = COALESCE(?, current_location_id),
                     cal_due_date = COALESCE(?, cal_due_date),
                     cert_ref = COALESCE(?, cert_ref),
                     notes = CASE WHEN ? IS NOT NULL THEN ? ELSE COALESCE(?, notes) END,
@@ -2059,6 +2483,7 @@ class ShopCribDatabase:
                 """,
                 (
                     status_clean,
+                    cur_loc_id,
                     next_cal_date,
                     cert_ref,
                     clear_notes,
@@ -2086,7 +2511,7 @@ class ShopCribDatabase:
         await self.conn.commit()
         return {
             "status": "ok",
-            "serial_num": sn_clean,
+            "tool_num": tn_clean,
             "tool_status": status_clean,
             "cal_due_date": next_cal_date or row["cal_due_date"],
         }
@@ -2094,23 +2519,17 @@ class ShopCribDatabase:
     async def async_delete_tool(
         self,
         *,
-        serial_num: str,
+        tool_num: str,
         force_purge: bool = False,
         user_name: str | None = None,
         notes: str | None = None,
     ) -> dict[str, Any]:
-        """Admin retire or permanently delete a serialized tool."""
+        """Admin retire or permanently delete a tool/kit."""
         now = _utc_now()
-        sn_clean = serial_num.strip().upper()
-
-        async with self.conn.execute(
-            "SELECT id, name FROM tools WHERE serial_num = ?", (sn_clean,)
-        ) as cur:
-            row = await cur.fetchone()
-            if not row:
-                raise ValueError(f"Tool with serial '{sn_clean}' not found")
-            tool_id = row["id"]
-            tool_name = row["name"]
+        row = await self._async_resolve_tool(tool_num)
+        tool_id = row["id"]
+        tn_clean = row["tool_num"]
+        tool_name = row["name"]
 
         if force_purge:
             await self.conn.execute("DELETE FROM tools WHERE id = ?", (tool_id,))
@@ -2120,8 +2539,14 @@ class ShopCribDatabase:
             await self.conn.execute(
                 """
                 UPDATE tools
-                SET status = 'retired', checked_out_by = NULL, checked_out_at = NULL,
-                    notes = COALESCE(?, notes), updated_at = ?
+                SET status = 'retired',
+                    checked_out_by = NULL,
+                    checked_out_target = NULL,
+                    checked_out_asset_id = NULL,
+                    checked_out_wo_id = NULL,
+                    checked_out_at = NULL,
+                    notes = COALESCE(?, notes),
+                    updated_at = ?
                 WHERE id = ?
                 """,
                 (notes, now, tool_id),
@@ -2139,12 +2564,12 @@ class ShopCribDatabase:
                 tx_tool_id,
                 f"delete_tool:{mode}",
                 user_name,
-                notes or f"Removed tool {sn_clean} ({tool_name})",
+                notes or f"Removed tool {tn_clean} ({tool_name})",
                 now,
             ),
         )
         await self.conn.commit()
-        return {"status": "ok", "serial_num": sn_clean, "mode": mode}
+        return {"status": "ok", "tool_num": tn_clean, "mode": mode}
 
     # ---------------------------------------------------------------------
     # Work Order Operations
@@ -2238,7 +2663,6 @@ class ShopCribDatabase:
         ) as cur:
             total_skus = (await cur.fetchone())["cnt"]
 
-        # Exact per-MPN stock (works for BOTH bulk lots and serialized parts!) + pooled SKU total
         async with self.conn.execute(
             """
             SELECT m.id, i.sku, i.name, i.uom, i.is_serialized,
@@ -2277,7 +2701,6 @@ class ShopCribDatabase:
         ) as cur:
             mpn_xrefs = [dict(r) for r in await cur.fetchall()]
 
-        # Unified low-stock check: triggers on pooled SKU min OR per-brand MPN min!
         async with self.conn.execute(
             """
             WITH item_rollup AS (
@@ -2420,29 +2843,49 @@ class ShopCribDatabase:
         ) as cur:
             quarantine_parts = [dict(r) for r in await cur.fetchall()]
 
+        # Full Tool Crib roster (Kits, Sub-Tools, Home vs Current Location, Loaned Owner, Consumable P/N)
         async with self.conn.execute(
             """
-            SELECT id, name, serial_num, checked_out_by, checked_out_at
-            FROM tools
-            WHERE status = 'checked_out'
-            ORDER BY checked_out_at ASC
+            SELECT t.id, t.tool_num, pt.tool_num AS parent_tool_num, t.is_kit,
+                   t.name, t.manufacturer, t.mpn, t.serial_num, t.consumable_sku,
+                   hl.code AS home_loc, cl.code AS current_loc,
+                   t.owner, t.home_base, t.status,
+                   t.checked_out_by, t.checked_out_target, w.wo_number, t.checked_out_at,
+                   t.cal_due_date, t.notes
+            FROM tools t
+            LEFT JOIN tools pt ON pt.id = t.parent_tool_id
+            LEFT JOIN locations hl ON hl.id = t.home_location_id
+            LEFT JOIN locations cl ON cl.id = t.current_location_id
+            LEFT JOIN work_orders w ON w.id = t.checked_out_wo_id
+            WHERE t.status != 'retired'
+            ORDER BY COALESCE(pt.tool_num, t.tool_num) ASC, t.is_kit DESC, t.tool_num ASC
             """
         ) as cur:
-            checked_out_tools = [dict(r) for r in await cur.fetchall()]
+            all_active_tools = [dict(r) for r in await cur.fetchall()]
+
+        checked_out_tools = [
+            t for t in all_active_tools if t["status"] == "checked_out"
+        ]
+        unavailable_tools = [
+            t
+            for t in all_active_tools
+            if t["status"] in ("out_for_cal", "damaged", "lost")
+        ]
+        loaned_tools = [
+            t for t in all_active_tools if t["owner"] or t["home_base"]
+        ]
+        displaced_tools = [
+            t
+            for t in all_active_tools
+            if t["status"] == "available"
+            and t["home_loc"]
+            and t["current_loc"]
+            and t["home_loc"] != t["current_loc"]
+        ]
 
         async with self.conn.execute(
             """
-            SELECT id, name, serial_num, status, cal_due_date, notes, updated_at
-            FROM tools
-            WHERE status IN ('out_for_cal', 'damaged', 'lost')
-            ORDER BY updated_at DESC
-            """
-        ) as cur:
-            unavailable_tools = [dict(r) for r in await cur.fetchall()]
-
-        async with self.conn.execute(
-            """
-            SELECT id, name, serial_num, status, cal_due_date
+            SELECT id, tool_num, name, serial_num, status, cal_due_date
             FROM tools
             WHERE status NOT IN ('retired', 'lost', 'out_for_cal')
               AND cal_due_date IS NOT NULL
@@ -2481,8 +2924,12 @@ class ShopCribDatabase:
             "serialized_in_stock": serialized_in_stock,
             "serialized_installed": serialized_installed,
             "quarantine_parts": quarantine_parts,
+            "total_tools": len(all_active_tools),
+            "tool_roster": all_active_tools,
             "checked_out_tools": checked_out_tools,
             "unavailable_tools": unavailable_tools,
+            "loaned_tools": loaned_tools,
+            "displaced_tools": displaced_tools,
             "calibrations_due": calibrations_due,
             "active_work_orders": active_wos,
             "unpaid_invoice_count": inv_row["cnt"],
@@ -2536,7 +2983,7 @@ class ShopCribDatabase:
 
         async with self.conn.execute(
             """
-            SELECT name, serial_num, status, cal_due_date
+            SELECT tool_num, name, serial_num, status, cal_due_date
             FROM tools
             WHERE status NOT IN ('retired', 'lost')
               AND cal_due_date BETWEEN ? AND ?
@@ -2545,10 +2992,11 @@ class ShopCribDatabase:
         ) as cur:
             for r in await cur.fetchall():
                 tag = " [AT CAL LAB]" if r["status"] == "out_for_cal" else ""
+                sn_str = f" S/N {r['serial_num']}" if r["serial_num"] else ""
                 events.append(
                     {
                         "date": r["cal_due_date"][:10],
-                        "summary": f"Tool Cal Due: {r['name']} ({r['serial_num']}){tag}",
+                        "summary": f"Tool Cal Due: {r['tool_num']} - {r['name']}{sn_str}{tag}",
                         "description": "ShopCrib tool calibration due date.",
                     }
                 )
