@@ -5,7 +5,7 @@ from __future__ import annotations
 from homeassistant.const import Platform
 
 DOMAIN = "shopcrib"
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 PLATFORMS: list[Platform] = [
     Platform.SENSOR,
@@ -41,7 +41,7 @@ VALID_PART_CONDITIONS: tuple[str, ...] = (
     "unserviceable",
 )
 
-# Valid Work Order statuses & Shop User roles
+# Valid Work Order statuses, reset periods & Shop User roles
 VALID_WO_STATUSES: tuple[str, ...] = (
     "draft",
     "open",
@@ -49,6 +49,12 @@ VALID_WO_STATUSES: tuple[str, ...] = (
     "awaiting_parts",
     "completed",
     "cancelled",
+)
+
+VALID_WO_RESET_PERIODS: tuple[str, ...] = (
+    "yearly",
+    "monthly",
+    "never",
 )
 
 VALID_USER_ROLES: tuple[str, ...] = (
@@ -63,6 +69,8 @@ CONF_CRIB_NAME = "crib_name"
 CONF_EXPIRY_WARN_DAYS = "expiry_warn_days"
 CONF_CAL_WARN_DAYS = "cal_warn_days"
 CONF_CURRENCY = "currency"
+CONF_WO_PATTERN = "wo_pattern"
+CONF_WO_RESET_PERIOD = "wo_reset_period"
 CONF_SMTP_HOST = "smtp_host"
 CONF_SMTP_PORT = "smtp_port"
 CONF_SMTP_USER = "smtp_user"
@@ -72,6 +80,8 @@ CONF_SMTP_SENDER = "smtp_sender"
 DEFAULT_EXPIRY_WARN_DAYS = 30
 DEFAULT_CAL_WARN_DAYS = 30
 DEFAULT_CURRENCY = "USD"
+DEFAULT_WO_PATTERN = "{YYYY}-{SEQ:5}"
+DEFAULT_WO_RESET_PERIOD = "yearly"
 DEFAULT_SMTP_PORT = 587
 
 # Service Names
@@ -94,3 +104,4 @@ SERVICE_SET_TOOL_STATUS = "set_tool_status"
 SERVICE_DELETE_TOOL = "delete_tool"
 SERVICE_CREATE_WORK_ORDER = "create_work_order"
 SERVICE_SET_WORK_ORDER_STATUS = "set_work_order_status"
+SERVICE_CONFIGURE_WO_NUMBERING = "configure_wo_numbering"
