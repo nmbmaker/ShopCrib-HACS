@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS items (
     supplier TEXT,
     supplier_pn TEXT,
     notes TEXT,
+    archived INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL
 );
 
@@ -221,13 +222,28 @@ class ShopCribDatabase:
             row = await cursor.fetchone()
             current_ver = row["ver"] if row and row["ver"] is not None else 0
 
-        if current_ver < SCHEMA_VERSION:
+        if current_ver < 1:
             await self._conn.execute(
-                "INSERT INTO schema_version (version, applied_at) VALUES (?, ?)",
-                (SCHEMA_VERSION, _utc_now()),
+                "INSERT INTO schema_version (version, applied_at) VALUES (1, ?)",
+                (_utc_now(),),
             )
+
+        if current_ver < 2:
+            async with self._conn.execute("PRAGMA table_info(items)") as cur:
+                cols = {r["name"] for r in await cur.fetchall()}
+            if "archived" not in cols:
+                await self._conn.execute(
+                    "ALTER TABLE items ADD COLUMN archived INTEGER NOT NULL DEFAULT 0"
+                )
+            await self._conn.execute(
+                "INSERT INTO schema_version (version, applied_at) VALUES (2, ?)",
+                (_utc_now(),),
+            )
+
         await self._conn.commit()
-        _LOGGER.debug("ShopCrib SQLite initialized at %s", self._db_path)
+        _LOGGER.debug(
+            "ShopCrib SQLite initialized at %s (v%s)", self._db_path, SCHEMA_VERSION
+        )
 
     async def async_close(self) -> None:
         """Close the SQLite connection cleanly."""
@@ -281,7 +297,7 @@ class ShopCribDatabase:
                     unit_cost = ?, unit_price = ?, barcode = COALESCE(?, barcode),
                     nfc_uid = COALESCE(?, nfc_uid), supplier = COALESCE(?, supplier),
                     supplier_pn = COALESCE(?, supplier_pn), notes = COALESCE(?, notes),
-                    updated_at = ?
+                    archived = 0, updated_at = ?
                 WHERE id = ?
                 """,
                 (
@@ -308,8 +324,8 @@ class ShopCribDatabase:
                 INSERT INTO items (
                     id, sku, name, category, uom, min_qty, reorder_qty,
                     unit_cost, unit_price, barcode, nfc_uid, supplier,
-                    supplier_pn, notes, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    supplier_pn, notes, archived, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
                 """,
                 (
                     item_id,
@@ -360,11 +376,13 @@ class ShopCribDatabase:
                 return {"status": "duplicate_ignored", "op_id": tx_id}
 
         async with self.conn.execute(
-            "SELECT id, min_qty FROM items WHERE sku = ?", (sku_clean,)
+            "SELECT id, min_qty FROM items WHERE sku = ? AND archived = 0", (sku_clean,)
         ) as cur:
             item_row = await cur.fetchone()
             if not item_row:
-                raise ValueError(f"SKU '{sku_clean}' does not exist in ShopCrib")
+                raise ValueError(
+                    f"Active SKU '{sku_clean}' does not exist in ShopCrib"
+                )
             item_id = item_row["id"]
 
         location_id: str | None = None
@@ -479,7 +497,75 @@ class ShopCribDatabase:
             )
 
         await self.conn.commit()
-        return {"status": "ok", "op_id": tx_id, "sku": sku_clean, "total_qty": total_qty}
+        return {
+            "status": "ok",
+            "op_id": tx_id,
+            "sku": sku_clean,
+            "total_qty": total_qty,
+        }
+
+    async def async_delete_item(
+        self,
+        *,
+        sku: str,
+        force_purge: bool = False,
+        user_name: str | None = None,
+        notes: str | None = None,
+    ) -> dict[str, Any]:
+        """Admin delete a SKU (hard-deletes if unreferenced; archives if on past WOs unless force_purge=True)."""
+        now = _utc_now()
+        sku_clean = sku.strip().upper()
+
+        async with self.conn.execute(
+            "SELECT id, name FROM items WHERE sku = ?", (sku_clean,)
+        ) as cur:
+            item_row = await cur.fetchone()
+            if not item_row:
+                raise ValueError(f"SKU '{sku_clean}' does not exist in ShopCrib")
+            item_id = item_row["id"]
+            item_name = item_row["name"]
+
+        async with self.conn.execute(
+            "SELECT COUNT(*) AS cnt FROM wo_parts WHERE item_id = ?", (item_id,)
+        ) as cur:
+            wo_ref_count = (await cur.fetchone())["cnt"]
+
+        if wo_ref_count > 0 and not force_purge:
+            # Preserve historical Work Order line-item integrity while retiring from active crib
+            await self.conn.execute(
+                "DELETE FROM stock_lots WHERE item_id = ?", (item_id,)
+            )
+            await self.conn.execute(
+                "DELETE FROM reorder_dismissed WHERE item_id = ?", (item_id,)
+            )
+            await self.conn.execute(
+                "UPDATE items SET archived = 1, min_qty = 0, updated_at = ? WHERE id = ?",
+                (now, item_id),
+            )
+            mode = "archived_wo_history_preserved"
+        else:
+            if force_purge and wo_ref_count > 0:
+                await self.conn.execute(
+                    "DELETE FROM wo_parts WHERE item_id = ?", (item_id,)
+                )
+            await self.conn.execute("DELETE FROM items WHERE id = ?", (item_id,))
+            mode = "hard_deleted"
+
+        await self.conn.execute(
+            """
+            INSERT INTO transactions (op_id, item_id, action, user_name, notes, created_at)
+            VALUES (?, NULL, ?, ?, ?, ?)
+            """,
+            (
+                str(uuid.uuid4()),
+                f"delete_item:{mode}",
+                user_name,
+                notes or f"Deleted SKU {sku_clean} ({item_name})",
+                now,
+            ),
+        )
+        await self.conn.commit()
+        return {"status": "ok", "sku": sku_clean, "mode": mode}
 
     # ---------------------------------------------------------------------
     # Tool Crib & Calibration Operations
@@ -515,7 +601,16 @@ class ShopCribDatabase:
                     notes = COALESCE(?, notes), updated_at = ?
                 WHERE id = ?
                 """,
-                (name, cal_due_date, cal_interval_days, barcode, cert_ref, notes, now, tool_id),
+                (
+                    name,
+                    cal_due_date,
+                    cal_interval_days,
+                    barcode,
+                    cert_ref,
+                    notes,
+                    now,
+                    tool_id,
+                ),
             )
         else:
             tool_id = str(uuid.uuid4())
@@ -526,7 +621,17 @@ class ShopCribDatabase:
                     barcode, cert_ref, notes, status, updated_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'available', ?)
                 """,
-                (tool_id, name, sn_clean, cal_due_date, cal_interval_days, barcode, cert_ref, notes, now),
+                (
+                    tool_id,
+                    name,
+                    sn_clean,
+                    cal_due_date,
+                    cal_interval_days,
+                    barcode,
+                    cert_ref,
+                    notes,
+                    now,
+                ),
             )
 
         await self.conn.commit()
@@ -595,7 +700,8 @@ class ShopCribDatabase:
 
         if client_name:
             async with self.conn.execute(
-                "SELECT id FROM clients WHERE LOWER(name) = LOWER(?)", (client_name.strip(),)
+                "SELECT id FROM clients WHERE LOWER(name) = LOWER(?)",
+                (client_name.strip(),),
             ) as cur:
                 c_row = await cur.fetchone()
                 if c_row:
@@ -659,7 +765,9 @@ class ShopCribDatabase:
         exp_cutoff = (today + timedelta(days=expiry_warn_days)).isoformat()
         cal_cutoff = (today + timedelta(days=cal_warn_days)).isoformat()
 
-        async with self.conn.execute("SELECT COUNT(*) AS cnt FROM items") as cur:
+        async with self.conn.execute(
+            "SELECT COUNT(*) AS cnt FROM items WHERE archived = 0"
+        ) as cur:
             total_skus = (await cur.fetchone())["cnt"]
 
         async with self.conn.execute(
@@ -671,7 +779,7 @@ class ShopCribDatabase:
             FROM items i
             LEFT JOIN stock_lots l ON l.item_id = i.id
             LEFT JOIN reorder_dismissed rd ON rd.item_id = i.id
-            WHERE i.min_qty > 0
+            WHERE i.min_qty > 0 AND i.archived = 0
             GROUP BY i.id
             HAVING current_qty < i.min_qty
             ORDER BY i.sku ASC
@@ -684,7 +792,7 @@ class ShopCribDatabase:
             SELECT l.id, i.sku, i.name, l.lot_number, l.qty, l.exp_date
             FROM stock_lots l
             JOIN items i ON i.id = l.item_id
-            WHERE l.qty > 0 AND l.exp_date IS NOT NULL AND l.exp_date <= ?
+            WHERE i.archived = 0 AND l.qty > 0 AND l.exp_date IS NOT NULL AND l.exp_date <= ?
             ORDER BY l.exp_date ASC
             """,
             (exp_cutoff,),
@@ -714,92 +822,4 @@ class ShopCribDatabase:
 
         async with self.conn.execute(
             """
-            SELECT w.id, w.wo_number, w.title, w.status, w.due_date, a.identifier AS asset
-            FROM work_orders w
-            LEFT JOIN assets a ON a.id = w.asset_id
-            WHERE w.status IN ('open', 'in_progress', 'awaiting_parts')
-            ORDER BY w.opened_at DESC
-            """
-        ) as cur:
-            active_wos = [dict(r) for r in await cur.fetchall()]
-
-        async with self.conn.execute(
-            """
-            SELECT COUNT(*) AS cnt, COALESCE(SUM(total - amount_paid), 0) AS balance
-            FROM invoices
-            WHERE status IN ('sent', 'partial')
-            """
-        ) as cur:
-            inv_row = await cur.fetchone()
-
-        return {
-            "total_skus": total_skus,
-            "low_stock": low_stock,
-            "expiring_lots": expiring_lots,
-            "checked_out_tools": checked_out_tools,
-            "calibrations_due": calibrations_due,
-            "active_work_orders": active_wos,
-            "unpaid_invoice_count": inv_row["cnt"],
-            "unpaid_invoice_balance": round(float(inv_row["balance"]), 2),
-        }
-
-    async def async_get_calendar_deadlines(
-        self, start_date: str, end_date: str
-    ) -> list[dict[str, str]]:
-        """Return shelf-life, calibration, work order, and invoice deadlines in range."""
-        events: list[dict[str, str]] = []
-
-        async with self.conn.execute(
-            """
-            SELECT i.sku, i.name, l.lot_number, l.exp_date
-            FROM stock_lots l
-            JOIN items i ON i.id = l.item_id
-            WHERE l.qty > 0 AND l.exp_date BETWEEN ? AND ?
-            """,
-            (start_date, end_date),
-        ) as cur:
-            for r in await cur.fetchall():
-                lot_str = f" (Lot {r['lot_number']})" if r["lot_number"] else ""
-                events.append(
-                    {
-                        "date": r["exp_date"][:10],
-                        "summary": f"Shelf-Life Exp: {r['sku']} - {r['name']}{lot_str}",
-                        "description": "ShopCrib batch/consumable expiration deadline.",
-                    }
-                )
-
-        async with self.conn.execute(
-            """
-            SELECT name, serial_num, cal_due_date
-            FROM tools
-            WHERE cal_due_date BETWEEN ? AND ?
-            """,
-            (start_date, end_date),
-        ) as cur:
-            for r in await cur.fetchall():
-                events.append(
-                    {
-                        "date": r["cal_due_date"][:10],
-                        "summary": f"Tool Cal Due: {r['name']} ({r['serial_num']})",
-                        "description": "ShopCrib tool calibration due date.",
-                    }
-                )
-
-        async with self.conn.execute(
-            """
-            SELECT wo_number, title, due_date
-            FROM work_orders
-            WHERE status != 'completed' AND due_date BETWEEN ? AND ?
-            """,
-            (start_date, end_date),
-        ) as cur:
-            for r in await cur.fetchall():
-                events.append(
-                    {
-                        "date": r["due_date"][:10],
-                        "summary": f"WO Due: {r['wo_number']} - {r['title']}",
-                        "description": "ShopCrib work order target completion date.",
-                    }
-                )
-
-        return events
+            SELECT w.id, w.wo_number, w.title, w.status, w.due
