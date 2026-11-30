@@ -21,8 +21,16 @@ from .const import (
     SERVICE_CHECKOUT_TOOL,
     SERVICE_CREATE_WORK_ORDER,
     SERVICE_DELETE_ITEM,
+    SERVICE_DELETE_SERIALIZED_PART,
+    SERVICE_DELETE_TOOL,
+    SERVICE_SET_SERIALIZED_PART_STATUS,
+    SERVICE_SET_TOOL_STATUS,
     SERVICE_UPSERT_ITEM,
+    SERVICE_UPSERT_SERIALIZED_PART,
     SERVICE_UPSERT_TOOL,
+    VALID_PART_CONDITIONS,
+    VALID_PART_STATUSES,
+    VALID_TOOL_STATUSES,
 )
 from .coordinator import ShopCribCoordinator
 from .database import ShopCribDatabase
@@ -57,6 +65,14 @@ def _resolve_target_runtime(
         raise HomeAssistantError(f"ShopCrib entry_id '{target_id}' was not found.")
 
     return entries[0].runtime_data
+
+
+async def _async_require_admin(hass: HomeAssistant, call: ServiceCall) -> None:
+    """Verify the calling HA user holds admin privileges."""
+    if call.context.user_id:
+        user = await hass.auth.async_get_user(call.context.user_id)
+        if user is not None and not user.is_admin:
+            raise Unauthorized(context=call.context, permission="admin")
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ShopCribConfigEntry) -> bool:
@@ -96,9 +112,14 @@ async def async_unload_entry(hass: HomeAssistant, entry: ShopCribConfigEntry) ->
                 SERVICE_UPSERT_ITEM,
                 SERVICE_ADJUST_STOCK,
                 SERVICE_DELETE_ITEM,
+                SERVICE_UPSERT_SERIALIZED_PART,
+                SERVICE_SET_SERIALIZED_PART_STATUS,
+                SERVICE_DELETE_SERIALIZED_PART,
                 SERVICE_UPSERT_TOOL,
                 SERVICE_CHECKOUT_TOOL,
                 SERVICE_CHECKIN_TOOL,
+                SERVICE_SET_TOOL_STATUS,
+                SERVICE_DELETE_TOOL,
                 SERVICE_CREATE_WORK_ORDER,
             ):
                 hass.services.async_remove(DOMAIN, svc)
@@ -118,6 +139,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
             name=call.data["name"],
             category=call.data.get("category", "general"),
             uom=call.data.get("uom", "ea"),
+            is_serialized=call.data.get("is_serialized"),
             min_qty=call.data.get("min_qty", 0.0),
             reorder_qty=call.data.get("reorder_qty", 0.0),
             unit_cost=call.data.get("unit_cost", 0.0),
@@ -148,15 +170,72 @@ def _async_register_services(hass: HomeAssistant) -> None:
         await rt.coordinator.async_request_refresh()
 
     async def handle_delete_item(call: ServiceCall) -> None:
-        if call.context.user_id:
-            user = await hass.auth.async_get_user(call.context.user_id)
-            if user is not None and not user.is_admin:
-                raise Unauthorized(context=call.context, permission="admin")
-
+        await _async_require_admin(hass, call)
         rt = _resolve_target_runtime(hass, call)
         try:
             await rt.db.async_delete_item(
                 sku=call.data["sku"],
+                force_purge=call.data.get("force_purge", False),
+                user_name=call.data.get("user_name"),
+                notes=call.data.get("notes"),
+            )
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
+        await rt.coordinator.async_request_refresh()
+
+    async def handle_upsert_serialized_part(call: ServiceCall) -> None:
+        rt = _resolve_target_runtime(hass, call)
+        try:
+            await rt.db.async_upsert_serialized_part(
+                sku=call.data["sku"],
+                serial_num=call.data["serial_num"],
+                condition=call.data.get("condition", "new"),
+                status=call.data.get("status", "in_stock"),
+                location_code=call.data.get("location_code"),
+                cert_ref=call.data.get("cert_ref"),
+                mfg_date=call.data.get("mfg_date"),
+                exp_date=call.data.get("exp_date"),
+                tsn=call.data.get("tsn"),
+                tso=call.data.get("tso"),
+                unit_cost=call.data.get("unit_cost", 0.0),
+                user_name=call.data.get("user_name"),
+                notes=call.data.get("notes"),
+            )
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
+        await rt.coordinator.async_request_refresh()
+
+    async def handle_set_serialized_part_status(call: ServiceCall) -> None:
+        if call.data["status"] == "scrapped":
+            await _async_require_admin(hass, call)
+        rt = _resolve_target_runtime(hass, call)
+        try:
+            await rt.db.async_set_serialized_part_status(
+                sku=call.data["sku"],
+                serial_num=call.data["serial_num"],
+                status=call.data["status"],
+                condition=call.data.get("condition"),
+                location_code=call.data.get("location_code"),
+                asset_identifier=call.data.get("asset_identifier"),
+                wo_number=call.data.get("wo_number"),
+                cert_ref=call.data.get("cert_ref"),
+                exp_date=call.data.get("exp_date"),
+                tsn=call.data.get("tsn"),
+                tso=call.data.get("tso"),
+                user_name=call.data.get("user_name"),
+                notes=call.data.get("notes"),
+            )
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
+        await rt.coordinator.async_request_refresh()
+
+    async def handle_delete_serialized_part(call: ServiceCall) -> None:
+        await _async_require_admin(hass, call)
+        rt = _resolve_target_runtime(hass, call)
+        try:
+            await rt.db.async_delete_serialized_part(
+                sku=call.data["sku"],
+                serial_num=call.data["serial_num"],
                 force_purge=call.data.get("force_purge", False),
                 user_name=call.data.get("user_name"),
                 notes=call.data.get("notes"),
@@ -204,6 +283,38 @@ def _async_register_services(hass: HomeAssistant) -> None:
             raise HomeAssistantError(str(err)) from err
         await rt.coordinator.async_request_refresh()
 
+    async def handle_set_tool_status(call: ServiceCall) -> None:
+        if call.data["status"] == "retired":
+            await _async_require_admin(hass, call)
+        rt = _resolve_target_runtime(hass, call)
+        try:
+            await rt.db.async_set_tool_status(
+                serial_num=call.data["serial_num"],
+                status=call.data["status"],
+                cal_due_date=call.data.get("cal_due_date"),
+                reset_cal_from_today=call.data.get("reset_cal_from_today", False),
+                cert_ref=call.data.get("cert_ref"),
+                user_name=call.data.get("user_name"),
+                notes=call.data.get("notes"),
+            )
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
+        await rt.coordinator.async_request_refresh()
+
+    async def handle_delete_tool(call: ServiceCall) -> None:
+        await _async_require_admin(hass, call)
+        rt = _resolve_target_runtime(hass, call)
+        try:
+            await rt.db.async_delete_tool(
+                serial_num=call.data["serial_num"],
+                force_purge=call.data.get("force_purge", False),
+                user_name=call.data.get("user_name"),
+                notes=call.data.get("notes"),
+            )
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
+        await rt.coordinator.async_request_refresh()
+
     async def handle_create_wo(call: ServiceCall) -> None:
         rt = _resolve_target_runtime(hass, call)
         try:
@@ -230,6 +341,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 vol.Required("name"): cv.string,
                 vol.Optional("category", default="general"): cv.string,
                 vol.Optional("uom", default="ea"): cv.string,
+                vol.Optional("is_serialized"): cv.boolean,
                 vol.Optional("min_qty", default=0): vol.Coerce(float),
                 vol.Optional("reorder_qty", default=0): vol.Coerce(float),
                 vol.Optional("unit_cost", default=0): vol.Coerce(float),
@@ -279,6 +391,70 @@ def _async_register_services(hass: HomeAssistant) -> None:
 
     hass.services.async_register(
         DOMAIN,
+        SERVICE_UPSERT_SERIALIZED_PART,
+        handle_upsert_serialized_part,
+        schema=vol.Schema(
+            {
+                vol.Optional("entry_id"): cv.string,
+                vol.Required("sku"): cv.string,
+                vol.Required("serial_num"): cv.string,
+                vol.Optional("condition", default="new"): vol.In(VALID_PART_CONDITIONS),
+                vol.Optional("status", default="in_stock"): vol.In(VALID_PART_STATUSES),
+                vol.Optional("location_code"): cv.string,
+                vol.Optional("cert_ref"): cv.string,
+                vol.Optional("mfg_date"): cv.string,
+                vol.Optional("exp_date"): cv.string,
+                vol.Optional("tsn"): vol.Coerce(float),
+                vol.Optional("tso"): vol.Coerce(float),
+                vol.Optional("unit_cost", default=0): vol.Coerce(float),
+                vol.Optional("user_name"): cv.string,
+                vol.Optional("notes"): cv.string,
+            }
+        ),
+    )
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SET_SERIALIZED_PART_STATUS,
+        handle_set_serialized_part_status,
+        schema=vol.Schema(
+            {
+                vol.Optional("entry_id"): cv.string,
+                vol.Required("sku"): cv.string,
+                vol.Required("serial_num"): cv.string,
+                vol.Required("status"): vol.In(VALID_PART_STATUSES),
+                vol.Optional("condition"): vol.In(VALID_PART_CONDITIONS),
+                vol.Optional("location_code"): cv.string,
+                vol.Optional("asset_identifier"): cv.string,
+                vol.Optional("wo_number"): cv.string,
+                vol.Optional("cert_ref"): cv.string,
+                vol.Optional("exp_date"): cv.string,
+                vol.Optional("tsn"): vol.Coerce(float),
+                vol.Optional("tso"): vol.Coerce(float),
+                vol.Optional("user_name"): cv.string,
+                vol.Optional("notes"): cv.string,
+            }
+        ),
+    )
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_DELETE_SERIALIZED_PART,
+        handle_delete_serialized_part,
+        schema=vol.Schema(
+            {
+                vol.Optional("entry_id"): cv.string,
+                vol.Required("sku"): cv.string,
+                vol.Required("serial_num"): cv.string,
+                vol.Optional("force_purge", default=False): cv.boolean,
+                vol.Optional("user_name"): cv.string,
+                vol.Optional("notes"): cv.string,
+            }
+        ),
+    )
+
+    hass.services.async_register(
+        DOMAIN,
         SERVICE_UPSERT_TOOL,
         handle_upsert_tool,
         schema=vol.Schema(
@@ -317,6 +493,39 @@ def _async_register_services(hass: HomeAssistant) -> None:
             {
                 vol.Optional("entry_id"): cv.string,
                 vol.Required("serial_num"): cv.string,
+                vol.Optional("user_name"): cv.string,
+                vol.Optional("notes"): cv.string,
+            }
+        ),
+    )
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SET_TOOL_STATUS,
+        handle_set_tool_status,
+        schema=vol.Schema(
+            {
+                vol.Optional("entry_id"): cv.string,
+                vol.Required("serial_num"): cv.string,
+                vol.Required("status"): vol.In(VALID_TOOL_STATUSES),
+                vol.Optional("cal_due_date"): cv.string,
+                vol.Optional("reset_cal_from_today", default=False): cv.boolean,
+                vol.Optional("cert_ref"): cv.string,
+                vol.Optional("user_name"): cv.string,
+                vol.Optional("notes"): cv.string,
+            }
+        ),
+    )
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_DELETE_TOOL,
+        handle_delete_tool,
+        schema=vol.Schema(
+            {
+                vol.Optional("entry_id"): cv.string,
+                vol.Required("serial_num"): cv.string,
+                vol.Optional("force_purge", default=False): cv.boolean,
                 vol.Optional("user_name"): cv.string,
                 vol.Optional("notes"): cv.string,
             }
