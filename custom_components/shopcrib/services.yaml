@@ -1,0 +1,188 @@
+upsert_item:
+  name: Create or Update Catalog Item
+  description: Add a new SKU to ShopCrib or update its thresholds and pricing.
+  fields:
+    sku:
+      name: SKU / Part Number
+      required: true
+      example: "AN3-4A"
+      selector:
+        text:
+    name:
+      name: Part Name
+      required: true
+      example: "Bolt, Machine, Undrilled"
+      selector:
+        text:
+    category:
+      name: Category
+      default: "general"
+      example: "hardware"
+      selector:
+        text:
+    uom:
+      name: Unit of Measure
+      default: "ea"
+      example: "ea"
+      selector:
+        text:
+    min_qty:
+      name: Minimum Stock Threshold
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 100000
+          mode: box
+    reorder_qty:
+      name: Standard Reorder Quantity
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 100000
+          mode: box
+    supplier:
+      name: Preferred Supplier
+      example: "Aircraft Spruce"
+      selector:
+        text:
+    supplier_pn:
+      name: Supplier Part Number
+      example: "04-00304"
+      selector:
+        text:
+
+adjust_stock:
+  name: Adjust Item Stock
+  description: Add or deduct stock from an item/lot (supports shelf-life & certs).
+  fields:
+    sku:
+      name: SKU / Part Number
+      required: true
+      example: "AN3-4A"
+      selector:
+        text:
+    delta_qty:
+      name: Quantity Change (+/-)
+      required: true
+      example: -10
+      selector:
+        number:
+          min: -100000
+          max: 100000
+          mode: box
+    lot_number:
+      name: Batch / Lot Number
+      example: "LOT-2026-09"
+      selector:
+        text:
+    exp_date:
+      name: Expiration Date (YYYY-MM-DD)
+      example: "2026-12-15"
+      selector:
+        date:
+    cert_ref:
+      name: Compliance / Cert Reference
+      example: "8130-3 #994812"
+      selector:
+        text:
+    location_code:
+      name: Bin / Location Code
+      example: "RACK-B-C4"
+      selector:
+        text:
+    wo_number:
+      name: Work Order Number
+      example: "WO-1001"
+      selector:
+        text:
+    user_name:
+      name: Technician / User
+      selector:
+        text:
+
+upsert_tool:
+  name: Register or Update Tool
+  description: Add a serialized or calibrated tool to the crib.
+  fields:
+    name:
+      name: Tool Name
+      required: true
+      example: "CDI Torque Wrench 1/4 in-lb"
+      selector:
+        text:
+    serial_num:
+      name: Serial Number
+      required: true
+      example: "SN-847291"
+      selector:
+        text:
+    cal_due_date:
+      name: Calibration Due Date
+      example: "2026-12-20"
+      selector:
+        date:
+    cal_interval_days:
+      name: Calibration Interval (Days)
+      example: 365
+      selector:
+        number:
+          min: 1
+          max: 3650
+          mode: box
+
+checkout_tool:
+  name: Check Out Tool
+  description: Mark a tool as checked out from the crib.
+  fields:
+    serial_num:
+      name: Serial Number
+      required: true
+      selector:
+        text:
+    user_name:
+      name: Checked Out By
+      example: "Nathan"
+      selector:
+        text:
+
+checkin_tool:
+  name: Check In Tool
+  description: Return a checked-out tool to available crib status.
+  fields:
+    serial_num:
+      name: Serial Number
+      required: true
+      selector:
+        text:
+
+create_work_order:
+  name: Create Work Order
+  description: Open a new shop work order for an asset/client.
+  fields:
+    wo_number:
+      name: Work Order Number
+      required: true
+      example: "WO-2026-001"
+      selector:
+        text:
+    title:
+      name: Job Title / Summary
+      required: true
+      example: "Annual Condition Inspection"
+      selector:
+        text:
+    asset_identifier:
+      name: Asset ID (Tail # / VIN / Machine)
+      example: "N596JT"
+      selector:
+        text:
+    client_name:
+      name: Client Name
+      selector:
+        text:
+    due_date:
+      name: Target Due Date
+      selector:
+        date:
