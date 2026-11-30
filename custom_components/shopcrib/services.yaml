@@ -42,6 +42,15 @@ upsert_shop_user:
       example: "A&P / IA"
       selector:
         text:
+    active:
+      name: Active User
+      default: true
+      selector:
+        boolean:
+    admin_pin:
+      name: Kiosk Admin PIN (If on Non-Admin Kiosk)
+      selector:
+        text:
 
 delete_shop_user:
   name: Admin Delete Shop User
@@ -52,6 +61,10 @@ delete_shop_user:
       required: true
       selector:
         text:
+    admin_pin:
+      name: Kiosk Admin PIN (If on Non-Admin Kiosk)
+      selector:
+        text:
 
 upsert_item:
   name: Create or Update Catalog Item
@@ -60,21 +73,25 @@ upsert_item:
     sku:
       name: Internal SKU / Part Number
       required: true
+      example: "OIL-FLT-540"
       selector:
         text:
     name:
       name: Part Name
       required: true
+      example: "Spin-On Full Flow Oil Filter"
       selector:
         text:
     category:
       name: Category
       default: "general"
+      example: "engine"
       selector:
         text:
     uom:
       name: Unit of Measure
       default: "ea"
+      example: "ea"
       selector:
         text:
     is_serialized:
@@ -98,12 +115,39 @@ upsert_item:
           min: 0
           max: 100000
           mode: box
+    unit_cost:
+      name: Unit Cost
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 1000000
+          step: 0.01
+          mode: box
+    unit_price:
+      name: Unit Billable Price
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 1000000
+          step: 0.01
+          mode: box
+    barcode:
+      name: Barcode / UPC
+      selector:
+        text:
     supplier:
       name: Default Supplier
+      example: "Aircraft Spruce"
       selector:
         text:
     supplier_pn:
       name: Default Supplier P/N
+      selector:
+        text:
+    notes:
+      name: Catalog Notes
       selector:
         text:
 
@@ -114,19 +158,23 @@ upsert_item_mpn:
     sku:
       name: Internal Catalog SKU
       required: true
+      example: "OIL-FLT-540"
       selector:
         text:
     mpn:
       name: Manufacturer Part Number (MPN)
       required: true
+      example: "AA48110-2"
       selector:
         text:
     manufacturer:
       name: Manufacturer / Brand
+      example: "Tempest"
       selector:
         text:
     min_qty:
       name: Brand-Specific Min Qty (Optional)
+      description: Set > 0 if you always want at least this many of this specific brand on the shelf.
       default: 0
       selector:
         number:
@@ -135,10 +183,12 @@ upsert_item_mpn:
           mode: box
     supplier:
       name: Preferred Vendor for this MPN
+      example: "Aircraft Spruce"
       selector:
         text:
     supplier_pn:
       name: Vendor Catalog #
+      example: "08-01266"
       selector:
         text:
     barcode:
@@ -157,7 +207,7 @@ upsert_item_mpn:
 
 delete_item_mpn:
   name: Admin Remove Linked MPN
-  description: Remove an MPN cross-reference from an internal SKU (Admin only).
+  description: Remove an MPN cross-reference from an internal SKU without creating a new SKU (Admin only).
   fields:
     sku:
       name: Internal Catalog SKU
@@ -173,6 +223,10 @@ delete_item_mpn:
       name: Manufacturer (Optional Filter)
       selector:
         text:
+    admin_pin:
+      name: Kiosk Admin PIN (If on Non-Admin Kiosk)
+      selector:
+        text:
 
 merge_items:
   name: Admin Merge Duplicate SKUs
@@ -181,15 +235,18 @@ merge_items:
     source_sku:
       name: Source SKU (Will Be Merged & Removed)
       required: true
+      example: "CH48110-1"
       selector:
         text:
     target_sku:
       name: Target Internal SKU (Kept)
       required: true
+      example: "OIL-FLT-540"
       selector:
         text:
     source_manufacturer:
       name: Manufacturer of Source SKU
+      example: "Champion"
       selector:
         text:
     keep_source_min_as_mpn_min:
@@ -217,15 +274,18 @@ unmerge_mpn:
     parent_sku:
       name: Current Parent Internal SKU
       required: true
+      example: "OIL-FLT-540"
       selector:
         text:
     mpn:
       name: MPN to Split Out
       required: true
+      example: "CH48110-1"
       selector:
         text:
     new_sku:
       name: New Standalone SKU Code (Defaults to MPN)
+      example: "CH48110-1"
       selector:
         text:
     new_name:
@@ -234,6 +294,14 @@ unmerge_mpn:
         text:
     min_qty:
       name: New SKU Min Threshold
+      selector:
+        number:
+          min: 0
+          max: 100000
+          mode: box
+    reorder_qty:
+      name: Standard Reorder Quantity
+      default: 0
       selector:
         number:
           min: 0
@@ -252,6 +320,10 @@ unmerge_mpn:
       name: Kiosk Admin PIN (If on Non-Admin Kiosk)
       selector:
         text:
+    notes:
+      name: Split Reason
+      selector:
+        text:
 
 adjust_stock:
   name: Adjust Bulk Item Stock
@@ -260,11 +332,13 @@ adjust_stock:
     sku:
       name: Internal SKU or Linked MPN
       required: true
+      example: "OIL-FLT-540"
       selector:
         text:
     delta_qty:
       name: Quantity Change (+/-)
       required: true
+      example: -1
       selector:
         number:
           min: -100000
@@ -272,6 +346,7 @@ adjust_stock:
           mode: box
     mpn:
       name: Specific Brand MPN (Optional)
+      example: "AA48110-2"
       selector:
         text:
     manufacturer:
@@ -300,6 +375,10 @@ adjust_stock:
         text:
     user_name:
       name: Technician / User (Auto-detected from HA user if blank)
+      selector:
+        text:
+    notes:
+      name: Transaction Notes
       selector:
         text:
 
@@ -335,498 +414,4 @@ upsert_serialized_part:
   description: Register or update an individual serialized component under an internal SKU or linked MPN.
   fields:
     sku:
-      name: Internal SKU or Linked MPN
-      required: true
-      selector:
-        text:
-    serial_num:
-      name: Serial Number
-      required: true
-      selector:
-        text:
-    mpn:
-      name: Manufacturer Part Number (Optional)
-      selector:
-        text:
-    manufacturer:
-      name: Manufacturer (Optional)
-      selector:
-        text:
-    condition:
-      name: Physical Condition
-      default: "new"
-      selector:
-        select:
-          options:
-            - label: "New (Factory / OEM)"
-              value: "new"
-            - label: "Overhauled (Yellow Tag / 8130-3)"
-              value: "overhauled"
-            - label: "Serviceable (Inspected / Tested)"
-              value: "serviceable"
-            - label: "As Removed (Pending Inspection)"
-              value: "as_removed"
-            - label: "Unserviceable (Red Tag / Core)"
-              value: "unserviceable"
-    status:
-      name: Inventory Status
-      default: "in_stock"
-      selector:
-        select:
-          options:
-            - label: "In Stock (On Shelf)"
-              value: "in_stock"
-            - label: "Reserved for Job"
-              value: "reserved"
-            - label: "Out for Repair / Overhaul"
-              value: "out_for_repair"
-    location_code:
-      name: Shelf / Cage Code
-      selector:
-        text:
-    cert_ref:
-      name: Traceability / Release Cert
-      selector:
-        text:
-    exp_date:
-      name: Shelf-Life / Overhaul Calendar Limit
-      selector:
-        date:
-    tsn:
-      name: Time Since New (Hours)
-      selector:
-        number:
-          min: 0
-          max: 1000000
-          step: 0.1
-          mode: box
-    tso:
-      name: Time Since Overhaul (Hours)
-      selector:
-        number:
-          min: 0
-          max: 1000000
-          step: 0.1
-          mode: box
-    unit_cost:
-      name: Unit Cost
-      default: 0
-      selector:
-        number:
-          min: 0
-          max: 1000000
-          step: 0.01
-          mode: box
-    user_name:
-      name: Received By
-      selector:
-        text:
-    notes:
-      name: Notes
-      selector:
-        text:
-
-set_serialized_part_status:
-  name: Install, Remove, or Quarantine Serialized Part
-  description: Install a serialized unit onto an Asset/Work Order, pull to quarantine, or send out for repair.
-  fields:
-    sku:
-      name: Internal SKU or Linked MPN
-      required: true
-      selector:
-        text:
-    serial_num:
-      name: Serial Number
-      required: true
-      selector:
-        text:
-    status:
-      name: Target Lifecycle Status
-      required: true
-      selector:
-        select:
-          options:
-            - label: "Installed on Asset"
-              value: "installed"
-            - label: "In Stock (Shelf / Quarantine)"
-              value: "in_stock"
-            - label: "Reserved"
-              value: "reserved"
-            - label: "Out for Repair / Overhaul"
-              value: "out_for_repair"
-            - label: "Core Returned to Vendor"
-              value: "core_returned"
-            - label: "Scrapped (Admin)"
-              value: "scrapped"
-    condition:
-      name: Updated Condition
-      selector:
-        select:
-          options:
-            - label: "New"
-              value: "new"
-            - label: "Overhauled"
-              value: "overhauled"
-            - label: "Serviceable"
-              value: "serviceable"
-            - label: "As Removed"
-              value: "as_removed"
-            - label: "Unserviceable (Red Tag)"
-              value: "unserviceable"
-    asset_identifier:
-      name: Installed Asset (Tail # / VIN / Machine)
-      selector:
-        text:
-    wo_number:
-      name: Work Order Number
-      selector:
-        text:
-    location_code:
-      name: Shelf / Quarantine Location
-      selector:
-        text:
-    cert_ref:
-      name: Updated Release Cert
-      selector:
-        text:
-    tsn:
-      name: Time Since New (Hours)
-      selector:
-        number:
-          min: 0
-          max: 1000000
-          step: 0.1
-          mode: box
-    tso:
-      name: Time Since Overhaul (Hours)
-      selector:
-        number:
-          min: 0
-          max: 1000000
-          step: 0.1
-          mode: box
-    user_name:
-      name: Technician / User
-      selector:
-        text:
-    notes:
-      name: Logbook / RMA / Removal Notes
-      selector:
-        text:
-
-delete_serialized_part:
-  name: Admin Scrap / Delete Serialized Part
-  description: Remove a serialized unit (Admin users only).
-  fields:
-    sku:
-      name: Internal SKU or Linked MPN
-      required: true
-      selector:
-        text:
-    serial_num:
-      name: Serial Number
-      required: true
-      selector:
-        text:
-    force_purge:
-      name: Force Hard Purge
-      default: false
-      selector:
-        boolean:
-    user_name:
-      name: Admin Name
-      selector:
-        text:
-    admin_pin:
-      name: Kiosk Admin PIN
-      selector:
-        text:
-    notes:
-      name: Reason / Audit Note
-      selector:
-        text:
-
-upsert_tool:
-  name: Register or Update Tool / Kit / Sub-Tool
-  description: Add or update a tool, master kit, or sub-kit tool using an internal Tool Control Number.
-  fields:
-    tool_num:
-      name: Internal Tool Control #
-      required: true
-      selector:
-        text:
-    name:
-      name: Tool / Kit Name
-      required: true
-      selector:
-        text:
-    is_kit:
-      name: Master Tool Kit
-      default: false
-      selector:
-        boolean:
-    parent_tool_num:
-      name: Parent Kit Control # (For Sub-Tools)
-      selector:
-        text:
-    manufacturer:
-      name: Manufacturer
-      selector:
-        text:
-    mpn:
-      name: Manufacturer Part Number (MPN)
-      selector:
-        text:
-    serial_num:
-      name: Manufacturer Serial # (If Applicable)
-      selector:
-        text:
-    consumable_sku:
-      name: Associated Consumable / Refill P/N
-      selector:
-        text:
-    home_location_code:
-      name: Normal / Home Storage Location
-      selector:
-        text:
-    current_location_code:
-      name: Current Storage Location (Defaults to Home)
-      selector:
-        text:
-    owner:
-      name: Tool Owner (If Loaned / Borrowed)
-      selector:
-        text:
-    home_base:
-      name: Original Home Base (If Loaned)
-      selector:
-        text:
-    cal_due_date:
-      name: Calibration Due Date
-      selector:
-        date:
-    cal_interval_days:
-      name: Calibration Interval (Days)
-      selector:
-        number:
-          min: 1
-          max: 3650
-          mode: box
-
-checkout_tool:
-  name: Check Out Tool or Master Kit
-  description: Assign a tool or kit (cascading to sub-tools) to a technician AND aircraft/vehicle/area.
-  fields:
-    tool_num:
-      name: Tool Control # (or Serial #)
-      required: true
-      selector:
-        text:
-    user_name:
-      name: Checked Out By (Auto-detected from HA user if blank)
-      selector:
-        text:
-    target:
-      name: Checked Out To (Aircraft / Vehicle / Bay / Area)
-      selector:
-        text:
-    wo_number:
-      name: Work Order Number (Optional)
-      selector:
-        text:
-    current_location_code:
-      name: Temporary Staging Location (Optional)
-      selector:
-        text:
-    cascade_subtools:
-      name: Cascade Checkout to Kit Sub-Tools
-      default: true
-      selector:
-        boolean:
-    notes:
-      name: Notes
-      selector:
-        text:
-
-checkin_tool:
-  name: Check In Tool or Master Kit
-  description: Return a tool or kit to crib status (resets Current Location to Home Location unless overridden).
-  fields:
-    tool_num:
-      name: Tool Control # (or Serial #)
-      required: true
-      selector:
-        text:
-    user_name:
-      name: Returned By
-      selector:
-        text:
-    return_to_home_location:
-      name: Reset Current Location to Home Location
-      default: true
-      selector:
-        boolean:
-    current_location_code:
-      name: Alternate Temporary Storage Location (Optional)
-      selector:
-        text:
-    cascade_subtools:
-      name: Cascade Check-In to Kit Sub-Tools
-      default: true
-      selector:
-        boolean:
-    notes:
-      name: Notes
-      selector:
-        text:
-
-set_tool_status:
-  name: Set Tool Status / Temporary Location
-  description: Flag a tool/sub-tool as damaged, lost, out for cal, or return to service.
-  fields:
-    tool_num:
-      name: Tool Control # (or Serial #)
-      required: true
-      selector:
-        text:
-    status:
-      name: Tool Status
-      required: true
-      selector:
-        select:
-          options:
-            - label: "Available (Serviceable in Crib)"
-              value: "available"
-            - label: "Out for Calibration"
-              value: "out_for_cal"
-            - label: "Damaged / Unserviceable"
-              value: "damaged"
-            - label: "Lost / Missing"
-              value: "lost"
-            - label: "Retired / Scrapped (Admin)"
-              value: "retired"
-    current_location_code:
-      name: Current Location Override (Optional)
-      selector:
-        text:
-    reset_cal_from_today:
-      name: Advance Cal Due Date by Interval
-      default: false
-      selector:
-        boolean:
-    cal_due_date:
-      name: Explicit Next Calibration Date
-      selector:
-        date:
-    cert_ref:
-      name: Calibration Certificate #
-      selector:
-        text:
-    user_name:
-      name: Updated By
-      selector:
-        text:
-    admin_pin:
-      name: Kiosk Admin PIN
-      selector:
-        text:
-    notes:
-      name: Condition / Tracking Notes
-      selector:
-        text:
-
-delete_tool:
-  name: Admin Retire / Delete Tool
-  description: Retire a scrapped tool/kit from active crib alerts or permanently purge it (Admin users only).
-  fields:
-    tool_num:
-      name: Tool Control #
-      required: true
-      selector:
-        text:
-    force_purge:
-      name: Force Hard Purge
-      default: false
-      selector:
-        boolean:
-    user_name:
-      name: Admin Name
-      selector:
-        text:
-    admin_pin:
-      name: Kiosk Admin PIN
-      selector:
-        text:
-    notes:
-      name: Reason / Audit Note
-      selector:
-        text:
-
-create_work_order:
-  name: Create Work Order
-  description: Open a new shop work order for an asset/client.
-  fields:
-    wo_number:
-      name: Work Order Number
-      required: true
-      selector:
-        text:
-    title:
-      name: Job Title / Summary
-      required: true
-      selector:
-        text:
-    asset_identifier:
-      name: Asset ID (Tail # / VIN / Machine)
-      selector:
-        text:
-    client_name:
-      name: Client Name
-      selector:
-        text:
-    due_date:
-      name: Target Due Date
-      selector:
-        date:
-
-set_work_order_status:
-  name: Set Work Order Status
-  description: Transition a Work Order between open, in_progress, awaiting_parts, completed, or cancelled.
-  fields:
-    wo_number:
-      name: Work Order Number
-      required: true
-      selector:
-        text:
-    status:
-      name: Work Order Status
-      required: true
-      selector:
-        select:
-          options:
-            - label: "Open"
-              value: "open"
-            - label: "In Progress"
-              value: "in_progress"
-            - label: "Awaiting Parts"
-              value: "awaiting_parts"
-            - label: "Completed / Closed"
-              value: "completed"
-            - label: "Cancelled"
-              value: "cancelled"
-    meter_out:
-      name: Closing Meter / Hobbs / Miles
-      selector:
-        number:
-          min: 0
-          max: 10000000
-          step: 0.1
-          mode: box
-    user_name:
-      name: Updated By
-      selector:
-        text:
-    notes:
-      name: Closing / Status Notes
-      selector:
-        text:
+      name: Internal
