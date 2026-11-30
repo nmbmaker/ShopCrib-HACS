@@ -21,11 +21,15 @@ from .const import (
     SERVICE_CHECKOUT_TOOL,
     SERVICE_CREATE_WORK_ORDER,
     SERVICE_DELETE_ITEM,
+    SERVICE_DELETE_ITEM_MPN,
     SERVICE_DELETE_SERIALIZED_PART,
     SERVICE_DELETE_TOOL,
+    SERVICE_MERGE_ITEMS,
     SERVICE_SET_SERIALIZED_PART_STATUS,
     SERVICE_SET_TOOL_STATUS,
+    SERVICE_UNMERGE_MPN,
     SERVICE_UPSERT_ITEM,
+    SERVICE_UPSERT_ITEM_MPN,
     SERVICE_UPSERT_SERIALIZED_PART,
     SERVICE_UPSERT_TOOL,
     VALID_PART_CONDITIONS,
@@ -112,6 +116,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: ShopCribConfigEntry) ->
                 SERVICE_UPSERT_ITEM,
                 SERVICE_ADJUST_STOCK,
                 SERVICE_DELETE_ITEM,
+                SERVICE_UPSERT_ITEM_MPN,
+                SERVICE_DELETE_ITEM_MPN,
+                SERVICE_MERGE_ITEMS,
+                SERVICE_UNMERGE_MPN,
                 SERVICE_UPSERT_SERIALIZED_PART,
                 SERVICE_SET_SERIALIZED_PART_STATUS,
                 SERVICE_DELETE_SERIALIZED_PART,
@@ -157,6 +165,8 @@ def _async_register_services(hass: HomeAssistant) -> None:
             await rt.db.async_adjust_stock(
                 sku=call.data["sku"],
                 delta_qty=call.data["delta_qty"],
+                mpn=call.data.get("mpn"),
+                manufacturer=call.data.get("manufacturer"),
                 lot_number=call.data.get("lot_number"),
                 exp_date=call.data.get("exp_date"),
                 cert_ref=call.data.get("cert_ref"),
@@ -183,12 +193,82 @@ def _async_register_services(hass: HomeAssistant) -> None:
             raise HomeAssistantError(str(err)) from err
         await rt.coordinator.async_request_refresh()
 
+    async def handle_upsert_item_mpn(call: ServiceCall) -> None:
+        rt = _resolve_target_runtime(hass, call)
+        try:
+            await rt.db.async_upsert_item_mpn(
+                sku=call.data["sku"],
+                mpn=call.data["mpn"],
+                manufacturer=call.data.get("manufacturer", ""),
+                min_qty=call.data.get("min_qty"),
+                supplier=call.data.get("supplier"),
+                supplier_pn=call.data.get("supplier_pn"),
+                barcode=call.data.get("barcode"),
+                is_primary=call.data.get("is_primary", False),
+                notes=call.data.get("notes"),
+            )
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
+        await rt.coordinator.async_request_refresh()
+
+    async def handle_delete_item_mpn(call: ServiceCall) -> None:
+        await _async_require_admin(hass, call)
+        rt = _resolve_target_runtime(hass, call)
+        try:
+            await rt.db.async_delete_item_mpn(
+                sku=call.data["sku"],
+                mpn=call.data["mpn"],
+                manufacturer=call.data.get("manufacturer"),
+            )
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
+        await rt.coordinator.async_request_refresh()
+
+    async def handle_merge_items(call: ServiceCall) -> None:
+        await _async_require_admin(hass, call)
+        rt = _resolve_target_runtime(hass, call)
+        try:
+            await rt.db.async_merge_items(
+                source_sku=call.data["source_sku"],
+                target_sku=call.data["target_sku"],
+                source_manufacturer=call.data.get("source_manufacturer", ""),
+                keep_source_min_as_mpn_min=call.data.get(
+                    "keep_source_min_as_mpn_min", False
+                ),
+                user_name=call.data.get("user_name"),
+                notes=call.data.get("notes"),
+            )
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
+        await rt.coordinator.async_request_refresh()
+
+    async def handle_unmerge_mpn(call: ServiceCall) -> None:
+        await _async_require_admin(hass, call)
+        rt = _resolve_target_runtime(hass, call)
+        try:
+            await rt.db.async_unmerge_mpn(
+                parent_sku=call.data["parent_sku"],
+                mpn=call.data["mpn"],
+                new_sku=call.data.get("new_sku"),
+                new_name=call.data.get("new_name"),
+                min_qty=call.data.get("min_qty"),
+                reorder_qty=call.data.get("reorder_qty", 0.0),
+                move_matching_stock=call.data.get("move_matching_stock", True),
+                user_name=call.data.get("user_name"),
+                notes=call.data.get("notes"),
+            )
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
+        await rt.coordinator.async_request_refresh()
+
     async def handle_upsert_serialized_part(call: ServiceCall) -> None:
         rt = _resolve_target_runtime(hass, call)
         try:
             await rt.db.async_upsert_serialized_part(
                 sku=call.data["sku"],
                 serial_num=call.data["serial_num"],
+                mpn=call.data.get("mpn"),
+                manufacturer=call.data.get("manufacturer"),
                 condition=call.data.get("condition", "new"),
                 status=call.data.get("status", "in_stock"),
                 location_code=call.data.get("location_code"),
@@ -363,6 +443,8 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 vol.Optional("entry_id"): cv.string,
                 vol.Required("sku"): cv.string,
                 vol.Required("delta_qty"): vol.Coerce(float),
+                vol.Optional("mpn"): cv.string,
+                vol.Optional("manufacturer"): cv.string,
                 vol.Optional("lot_number"): cv.string,
                 vol.Optional("exp_date"): cv.string,
                 vol.Optional("cert_ref"): cv.string,
@@ -391,6 +473,77 @@ def _async_register_services(hass: HomeAssistant) -> None:
 
     hass.services.async_register(
         DOMAIN,
+        SERVICE_UPSERT_ITEM_MPN,
+        handle_upsert_item_mpn,
+        schema=vol.Schema(
+            {
+                vol.Optional("entry_id"): cv.string,
+                vol.Required("sku"): cv.string,
+                vol.Required("mpn"): cv.string,
+                vol.Optional("manufacturer", default=""): cv.string,
+                vol.Optional("min_qty"): vol.Coerce(float),
+                vol.Optional("supplier"): cv.string,
+                vol.Optional("supplier_pn"): cv.string,
+                vol.Optional("barcode"): cv.string,
+                vol.Optional("is_primary", default=False): cv.boolean,
+                vol.Optional("notes"): cv.string,
+            }
+        ),
+    )
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_DELETE_ITEM_MPN,
+        handle_delete_item_mpn,
+        schema=vol.Schema(
+            {
+                vol.Optional("entry_id"): cv.string,
+                vol.Required("sku"): cv.string,
+                vol.Required("mpn"): cv.string,
+                vol.Optional("manufacturer"): cv.string,
+            }
+        ),
+    )
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_MERGE_ITEMS,
+        handle_merge_items,
+        schema=vol.Schema(
+            {
+                vol.Optional("entry_id"): cv.string,
+                vol.Required("source_sku"): cv.string,
+                vol.Required("target_sku"): cv.string,
+                vol.Optional("source_manufacturer", default=""): cv.string,
+                vol.Optional("keep_source_min_as_mpn_min", default=False): cv.boolean,
+                vol.Optional("user_name"): cv.string,
+                vol.Optional("notes"): cv.string,
+            }
+        ),
+    )
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_UNMERGE_MPN,
+        handle_unmerge_mpn,
+        schema=vol.Schema(
+            {
+                vol.Optional("entry_id"): cv.string,
+                vol.Required("parent_sku"): cv.string,
+                vol.Required("mpn"): cv.string,
+                vol.Optional("new_sku"): cv.string,
+                vol.Optional("new_name"): cv.string,
+                vol.Optional("min_qty"): vol.Coerce(float),
+                vol.Optional("reorder_qty", default=0): vol.Coerce(float),
+                vol.Optional("move_matching_stock", default=True): cv.boolean,
+                vol.Optional("user_name"): cv.string,
+                vol.Optional("notes"): cv.string,
+            }
+        ),
+    )
+
+    hass.services.async_register(
+        DOMAIN,
         SERVICE_UPSERT_SERIALIZED_PART,
         handle_upsert_serialized_part,
         schema=vol.Schema(
@@ -398,6 +551,8 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 vol.Optional("entry_id"): cv.string,
                 vol.Required("sku"): cv.string,
                 vol.Required("serial_num"): cv.string,
+                vol.Optional("mpn"): cv.string,
+                vol.Optional("manufacturer"): cv.string,
                 vol.Optional("condition", default="new"): vol.In(VALID_PART_CONDITIONS),
                 vol.Optional("status", default="in_stock"): vol.In(VALID_PART_STATUSES),
                 vol.Optional("location_code"): cv.string,
