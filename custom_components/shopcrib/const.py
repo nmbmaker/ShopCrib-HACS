@@ -5,13 +5,41 @@ from __future__ import annotations
 from homeassistant.const import Platform
 
 DOMAIN = "shopcrib"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 PLATFORMS: list[Platform] = [
     Platform.SENSOR,
     Platform.TODO,
     Platform.CALENDAR,
 ]
+
+# Valid serialized tool lifecycle states
+VALID_TOOL_STATUSES: tuple[str, ...] = (
+    "available",
+    "checked_out",
+    "out_for_cal",
+    "damaged",
+    "lost",
+    "retired",
+)
+
+# Valid serialized part lifecycle states & physical conditions
+VALID_PART_STATUSES: tuple[str, ...] = (
+    "in_stock",
+    "reserved",
+    "installed",
+    "out_for_repair",
+    "core_returned",
+    "scrapped",
+)
+
+VALID_PART_CONDITIONS: tuple[str, ...] = (
+    "new",
+    "overhauled",
+    "serviceable",
+    "as_removed",
+    "unserviceable",
+)
 
 # Configuration & Options keys
 CONF_CRIB_NAME = "crib_name"
@@ -33,7 +61,12 @@ DEFAULT_SMTP_PORT = 587
 SERVICE_UPSERT_ITEM = "upsert_item"
 SERVICE_ADJUST_STOCK = "adjust_stock"
 SERVICE_DELETE_ITEM = "delete_item"
+SERVICE_UPSERT_SERIALIZED_PART = "upsert_serialized_part"
+SERVICE_SET_SERIALIZED_PART_STATUS = "set_serialized_part_status"
+SERVICE_DELETE_SERIALIZED_PART = "delete_serialized_part"
 SERVICE_UPSERT_TOOL = "upsert_tool"
 SERVICE_CHECKOUT_TOOL = "checkout_tool"
 SERVICE_CHECKIN_TOOL = "checkin_tool"
+SERVICE_SET_TOOL_STATUS = "set_tool_status"
+SERVICE_DELETE_TOOL = "delete_tool"
 SERVICE_CREATE_WORK_ORDER = "create_work_order"
