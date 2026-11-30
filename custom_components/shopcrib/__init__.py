@@ -1,306 +1,64 @@
-"""The ShopCrib integration."""
+"""Config flow and Options flow for ShopCrib."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from pathlib import Path
+from typing import Any
 
 import voluptuous as vol
 
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, ServiceCall
-from homeassistant.exceptions import HomeAssistantError, Unauthorized
-from homeassistant.helpers import config_validation as cv
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlow,
+)
+from homeassistant.core import callback
+from homeassistant.util import slugify
 
 from .const import (
+    CONF_CAL_WARN_DAYS,
+    CONF_CRIB_NAME,
+    CONF_CURRENCY,
+    CONF_EXPIRY_WARN_DAYS,
+    CONF_SMTP_HOST,
+    CONF_SMTP_PASSWORD,
+    CONF_SMTP_PORT,
+    CONF_SMTP_SENDER,
+    CONF_SMTP_USER,
+    DEFAULT_CAL_WARN_DAYS,
+    DEFAULT_CURRENCY,
+    DEFAULT_EXPIRY_WARN_DAYS,
+    DEFAULT_SMTP_PORT,
     DOMAIN,
-    PLATFORMS,
-    SERVICE_ADJUST_STOCK,
-    SERVICE_CHECKIN_TOOL,
-    SERVICE_CHECKOUT_TOOL,
-    SERVICE_CREATE_WORK_ORDER,
-    SERVICE_DELETE_ITEM,
-    SERVICE_UPSERT_ITEM,
-    SERVICE_UPSERT_TOOL,
 )
-from .coordinator import ShopCribCoordinator
-from .database import ShopCribDatabase
 
 
-@dataclass
-class ShopCribRuntimeData:
-    """Runtime instances stored on ConfigEntry.runtime_data."""
+class ShopCribConfigFlow(ConfigFlow, domain=DOMAIN):
+    """Handle a config flow for ShopCrib."""
 
-    db: ShopCribDatabase
-    coordinator: ShopCribCoordinator
+    VERSION = 1
 
+    async def async_step_user(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Handle the initial setup step."""
+        if user_input is not None:
+            crib_name = user_input[CONF_CRIB_NAME].strip()
+            await self.async_set_unique_id(slugify(crib_name))
+            self._abort_if_unique_id_configured()
 
-type ShopCribConfigEntry = ConfigEntry[ShopCribRuntimeData]
-
-
-def _resolve_target_runtime(
-    hass: HomeAssistant, call: ServiceCall
-) -> ShopCribRuntimeData:
-    """Resolve target ShopCrib entry from optional entry_id or default to first loaded."""
-    entries: list[ShopCribConfigEntry] = hass.config_entries.async_loaded_entries(
-        DOMAIN
-    )
-    if not entries:
-        raise HomeAssistantError("No active ShopCrib instances are loaded.")
-
-    target_id = call.data.get("entry_id")
-    if target_id:
-        for entry in entries:
-            if entry.entry_id == target_id:
-                return entry.runtime_data
-        raise HomeAssistantError(f"ShopCrib entry_id '{target_id}' was not found.")
-
-    return entries[0].runtime_data
-
-
-async def async_setup_entry(hass: HomeAssistant, entry: ShopCribConfigEntry) -> bool:
-    """Set up ShopCrib from a config entry."""
-    storage_dir = Path(hass.config.path(".storage"))
-    db_path = storage_dir / f"{DOMAIN}_{entry.entry_id}.db"
-
-    db = ShopCribDatabase(db_path)
-    await db.async_initialize()
-
-    coordinator = ShopCribCoordinator(hass, entry, db)
-    await coordinator.async_config_entry_first_refresh()
-
-    entry.runtime_data = ShopCribRuntimeData(db=db, coordinator=coordinator)
-    entry.async_on_unload(entry.add_update_listener(_async_update_listener))
-
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    _async_register_services(hass)
-    return True
-
-
-async def _async_update_listener(
-    hass: HomeAssistant, entry: ShopCribConfigEntry
-) -> None:
-    """Refresh coordinator when options change."""
-    await entry.runtime_data.coordinator.async_request_refresh()
-
-
-async def async_unload_entry(hass: HomeAssistant, entry: ShopCribConfigEntry) -> bool:
-    """Unload a config entry and close SQLite cleanly."""
-    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-    if unload_ok:
-        await entry.runtime_data.db.async_close()
-
-        if not hass.config_entries.async_loaded_entries(DOMAIN):
-            for svc in (
-                SERVICE_UPSERT_ITEM,
-                SERVICE_ADJUST_STOCK,
-                SERVICE_DELETE_ITEM,
-                SERVICE_UPSERT_TOOL,
-                SERVICE_CHECKOUT_TOOL,
-                SERVICE_CHECKIN_TOOL,
-                SERVICE_CREATE_WORK_ORDER,
-            ):
-                hass.services.async_remove(DOMAIN, svc)
-
-    return unload_ok
-
-
-def _async_register_services(hass: HomeAssistant) -> None:
-    """Register ShopCrib domain actions once."""
-    if hass.services.has_service(DOMAIN, SERVICE_ADJUST_STOCK):
-        return
-
-    async def handle_upsert_item(call: ServiceCall) -> None:
-        rt = _resolve_target_runtime(hass, call)
-        await rt.db.async_upsert_item(
-            sku=call.data["sku"],
-            name=call.data["name"],
-            category=call.data.get("category", "general"),
-            uom=call.data.get("uom", "ea"),
-            min_qty=call.data.get("min_qty", 0.0),
-            reorder_qty=call.data.get("reorder_qty", 0.0),
-            unit_cost=call.data.get("unit_cost", 0.0),
-            unit_price=call.data.get("unit_price", 0.0),
-            barcode=call.data.get("barcode"),
-            supplier=call.data.get("supplier"),
-            supplier_pn=call.data.get("supplier_pn"),
-            notes=call.data.get("notes"),
-        )
-        await rt.coordinator.async_request_refresh()
-
-    async def handle_adjust_stock(call: ServiceCall) -> None:
-        rt = _resolve_target_runtime(hass, call)
-        try:
-            await rt.db.async_adjust_stock(
-                sku=call.data["sku"],
-                delta_qty=call.data["delta_qty"],
-                lot_number=call.data.get("lot_number"),
-                exp_date=call.data.get("exp_date"),
-                cert_ref=call.data.get("cert_ref"),
-                location_code=call.data.get("location_code"),
-                wo_number=call.data.get("wo_number"),
-                user_name=call.data.get("user_name"),
-                notes=call.data.get("notes"),
+            return self.async_create_entry(
+                title=crib_name,
+                data={CONF_CRIB_NAME: crib_name},
+                options={
+                    CONF_EXPIRY_WARN_DAYS: user_input[CONF_EXPIRY_WARN_DAYS],
+                    CONF_CAL_WARN_DAYS: user_input[CONF_CAL_WARN_DAYS],
+                    CONF_CURRENCY: user_input[CONF_CURRENCY].strip().upper(),
+                },
             )
-        except ValueError as err:
-            raise HomeAssistantError(str(err)) from err
-        await rt.coordinator.async_request_refresh()
 
-    async def handle_delete_item(call: ServiceCall) -> None:
-        if call.context.user_id:
-            user = await hass.auth.async_get_user(call.context.user_id)
-            if user is not None and not user.is_admin:
-                raise Unauthorized(context=call.context, permission="admin")
-
-        rt = _resolve_target_runtime(hass, call)
-        try:
-            await rt.db.async_delete_item(
-                sku=call.data["sku"],
-                force_purge=call.data.get("force_purge", False),
-                user_name=call.data.get("user_name"),
-                notes=call.data.get("notes"),
-            )
-        except ValueError as err:
-            raise HomeAssistantError(str(err)) from err
-        await rt.coordinator.async_request_refresh()
-
-    async def handle_upsert_tool(call: ServiceCall) -> None:
-        rt = _resolve_target_runtime(hass, call)
-        await rt.db.async_upsert_tool(
-            name=call.data["name"],
-            serial_num=call.data["serial_num"],
-            cal_due_date=call.data.get("cal_due_date"),
-            cal_interval_days=call.data.get("cal_interval_days"),
-            barcode=call.data.get("barcode"),
-            cert_ref=call.data.get("cert_ref"),
-            notes=call.data.get("notes"),
-        )
-        await rt.coordinator.async_request_refresh()
-
-    async def handle_checkout_tool(call: ServiceCall) -> None:
-        rt = _resolve_target_runtime(hass, call)
-        try:
-            await rt.db.async_set_tool_checkout(
-                serial_num=call.data["serial_num"],
-                checked_out=True,
-                user_name=call.data.get("user_name"),
-                notes=call.data.get("notes"),
-            )
-        except ValueError as err:
-            raise HomeAssistantError(str(err)) from err
-        await rt.coordinator.async_request_refresh()
-
-    async def handle_checkin_tool(call: ServiceCall) -> None:
-        rt = _resolve_target_runtime(hass, call)
-        try:
-            await rt.db.async_set_tool_checkout(
-                serial_num=call.data["serial_num"],
-                checked_out=False,
-                user_name=call.data.get("user_name"),
-                notes=call.data.get("notes"),
-            )
-        except ValueError as err:
-            raise HomeAssistantError(str(err)) from err
-        await rt.coordinator.async_request_refresh()
-
-    async def handle_create_wo(call: ServiceCall) -> None:
-        rt = _resolve_target_runtime(hass, call)
-        try:
-            await rt.db.async_create_work_order(
-                wo_number=call.data["wo_number"],
-                title=call.data["title"],
-                asset_identifier=call.data.get("asset_identifier"),
-                client_name=call.data.get("client_name"),
-                due_date=call.data.get("due_date"),
-                notes=call.data.get("notes"),
-            )
-        except Exception as err:
-            raise HomeAssistantError(str(err)) from err
-        await rt.coordinator.async_request_refresh()
-
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_UPSERT_ITEM,
-        handle_upsert_item,
-        schema=vol.Schema(
+        schema = vol.Schema(
             {
-                vol.Optional("entry_id"): cv.string,
-                vol.Required("sku"): cv.string,
-                vol.Required("name"): cv.string,
-                vol.Optional("category", default="general"): cv.string,
-                vol.Optional("uom", default="ea"): cv.string,
-                vol.Optional("min_qty", default=0): vol.Coerce(float),
-                vol.Optional("reorder_qty", default=0): vol.Coerce(float),
-                vol.Optional("unit_cost", default=0): vol.Coerce(float),
-                vol.Optional("unit_price", default=0): vol.Coerce(float),
-                vol.Optional("barcode"): cv.string,
-                vol.Optional("supplier"): cv.string,
-                vol.Optional("supplier_pn"): cv.string,
-                vol.Optional("notes"): cv.string,
-            }
-        ),
-    )
-
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_ADJUST_STOCK,
-        handle_adjust_stock,
-        schema=vol.Schema(
-            {
-                vol.Optional("entry_id"): cv.string,
-                vol.Required("sku"): cv.string,
-                vol.Required("delta_qty"): vol.Coerce(float),
-                vol.Optional("lot_number"): cv.string,
-                vol.Optional("exp_date"): cv.string,
-                vol.Optional("cert_ref"): cv.string,
-                vol.Optional("location_code"): cv.string,
-                vol.Optional("wo_number"): cv.string,
-                vol.Optional("user_name"): cv.string,
-                vol.Optional("notes"): cv.string,
-            }
-        ),
-    )
-
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_DELETE_ITEM,
-        handle_delete_item,
-        schema=vol.Schema(
-            {
-                vol.Optional("entry_id"): cv.string,
-                vol.Required("sku"): cv.string,
-                vol.Optional("force_purge", default=False): cv.boolean,
-                vol.Optional("user_name"): cv.string,
-                vol.Optional("notes"): cv.string,
-            }
-        ),
-    )
-
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_UPSERT_TOOL,
-        handle_upsert_tool,
-        schema=vol.Schema(
-            {
-                vol.Optional("entry_id"): cv.string,
-                vol.Required("name"): cv.string,
-                vol.Required("serial_num"): cv.string,
-                vol.Optional("cal_due_date"): cv.string,
-                vol.Optional("cal_interval_days"): vol.Coerce(int),
-                vol.Optional("barcode"): cv.string,
-                vol.Optional("cert_ref"): cv.string,
-                vol.Optional("notes"): cv.string,
-            }
-        ),
-    )
-
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_CHECKOUT_TOOL,
-        handle_checkout_tool,
-        schema=vol.Schema(
-            {
-                vol.Optional("entry_id"): cv.string,
-                vol.Required("serial_num"): cv.string,
-                vol.Optional("user_name"): cv.string,
-                vol.Optional("notes"):
+                vol.Required(CONF_CRIB_NAME, default="Main Shop"): str,
+                vol.Optional(
+                    CONF_EXPIRY_WARN
