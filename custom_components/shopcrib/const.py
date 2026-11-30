@@ -5,7 +5,7 @@ from __future__ import annotations
 from homeassistant.const import Platform
 
 DOMAIN = "shopcrib"
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 PLATFORMS: list[Platform] = [
     Platform.SENSOR,
@@ -41,6 +41,23 @@ VALID_PART_CONDITIONS: tuple[str, ...] = (
     "unserviceable",
 )
 
+# Valid Work Order statuses & Shop User roles
+VALID_WO_STATUSES: tuple[str, ...] = (
+    "draft",
+    "open",
+    "in_progress",
+    "awaiting_parts",
+    "completed",
+    "cancelled",
+)
+
+VALID_USER_ROLES: tuple[str, ...] = (
+    "viewer",
+    "tech",
+    "inspector",
+    "admin",
+)
+
 # Configuration & Options keys
 CONF_CRIB_NAME = "crib_name"
 CONF_EXPIRY_WARN_DAYS = "expiry_warn_days"
@@ -58,6 +75,8 @@ DEFAULT_CURRENCY = "USD"
 DEFAULT_SMTP_PORT = 587
 
 # Service Names
+SERVICE_UPSERT_USER = "upsert_shop_user"
+SERVICE_DELETE_USER = "delete_shop_user"
 SERVICE_UPSERT_ITEM = "upsert_item"
 SERVICE_ADJUST_STOCK = "adjust_stock"
 SERVICE_DELETE_ITEM = "delete_item"
@@ -74,3 +93,4 @@ SERVICE_CHECKIN_TOOL = "checkin_tool"
 SERVICE_SET_TOOL_STATUS = "set_tool_status"
 SERVICE_DELETE_TOOL = "delete_tool"
 SERVICE_CREATE_WORK_ORDER = "create_work_order"
+SERVICE_SET_WORK_ORDER_STATUS = "set_work_order_status"
