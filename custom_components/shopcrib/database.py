@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
+import hashlib
 import logging
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,8 @@ from .const import (
     VALID_PART_CONDITIONS,
     VALID_PART_STATUSES,
     VALID_TOOL_STATUSES,
+    VALID_USER_ROLES,
+    VALID_WO_STATUSES,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -23,6 +26,19 @@ SCHEMA_V1_SQL = """
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER PRIMARY KEY,
     applied_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS shop_users (
+    id TEXT PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'tech',
+    ha_user_id TEXT,
+    pin_hash TEXT,
+    badge_uid TEXT UNIQUE,
+    cert_ref TEXT,
+    active INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS locations (
@@ -270,6 +286,11 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _hash_pin(pin: str) -> str:
+    """Return SHA-256 digest for optional kiosk PIN verification."""
+    return hashlib.sha256(pin.strip().encode("utf-8")).hexdigest()
+
+
 class ShopCribDatabase:
     """Async SQLite manager for a single ShopCrib instance."""
 
@@ -288,7 +309,6 @@ class ShopCribDatabase:
         await self._conn.execute("PRAGMA synchronous=NORMAL;")
         await self._conn.execute("PRAGMA foreign_keys=ON;")
 
-        # Check existing schema version BEFORE running SCHEMA_V1_SQL so v6 tools rebuild works cleanly
         async with self._conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name='schema_version'"
         ) as cur:
@@ -396,6 +416,12 @@ class ShopCribDatabase:
                 (_utc_now(),),
             )
 
+        if current_ver < 7:
+            await self._conn.execute(
+                "INSERT INTO schema_version (version, applied_at) VALUES (7, ?)",
+                (_utc_now(),),
+            )
+
         await self._conn.commit()
         _LOGGER.debug(
             "ShopCrib SQLite initialized at %s (v%s)", self._db_path, SCHEMA_VERSION
@@ -408,7 +434,9 @@ class ShopCribDatabase:
         if not cols or "tool_num" in cols:
             return
 
-        _LOGGER.info("Migrating ShopCrib tools table to Schema v6 (Tool Control Numbers & Kits)")
+        _LOGGER.info(
+            "Migrating ShopCrib tools table to Schema v6 (Tool Control Numbers & Kits)"
+        )
         await self.conn.execute("PRAGMA foreign_keys=OFF;")
         await self.conn.executescript(
             """
@@ -488,6 +516,121 @@ class ShopCribDatabase:
         if self._conn is None:
             raise RuntimeError("ShopCrib database is not initialized")
         return self._conn
+
+    # ---------------------------------------------------------------------
+    # Shop Users, Kiosk PINs & Permissions
+    # ---------------------------------------------------------------------
+
+    async def async_upsert_shop_user(
+        self,
+        *,
+        username: str,
+        display_name: str,
+        role: str = "tech",
+        pin: str | None = None,
+        badge_uid: str | None = None,
+        cert_ref: str | None = None,
+        ha_user_id: str | None = None,
+        active: bool = True,
+    ) -> str:
+        """Create or update a ShopCrib user/technician profile for multi-user kiosk & audit control."""
+        now = _utc_now()
+        uname = username.strip().lower()
+        r_clean = role.strip().lower()
+        if r_clean not in VALID_USER_ROLES:
+            raise ValueError(
+                f"Invalid role '{r_clean}'. Expected one of: {', '.join(VALID_USER_ROLES)}"
+            )
+        pin_digest = _hash_pin(pin) if pin and pin.strip() else None
+        badge_clean = badge_uid.strip().upper() if badge_uid and badge_uid.strip() else None
+
+        async with self.conn.execute(
+            "SELECT id FROM shop_users WHERE username = ?", (uname,)
+        ) as cur:
+            row = await cur.fetchone()
+
+        if row:
+            uid = row["id"]
+            await self.conn.execute(
+                """
+                UPDATE shop_users
+                SET display_name = ?,
+                    role = ?,
+                    ha_user_id = COALESCE(?, ha_user_id),
+                    pin_hash = COALESCE(?, pin_hash),
+                    badge_uid = COALESCE(?, badge_uid),
+                    cert_ref = COALESCE(?, cert_ref),
+                    active = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    display_name.strip(),
+                    r_clean,
+                    ha_user_id,
+                    pin_digest,
+                    badge_clean,
+                    cert_ref,
+                    1 if active else 0,
+                    now,
+                    uid,
+                ),
+            )
+        else:
+            uid = str(uuid.uuid4())
+            await self.conn.execute(
+                """
+                INSERT INTO shop_users (
+                    id, username, display_name, role, ha_user_id,
+                    pin_hash, badge_uid, cert_ref, active, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    uid,
+                    uname,
+                    display_name.strip(),
+                    r_clean,
+                    ha_user_id,
+                    pin_digest,
+                    badge_clean,
+                    cert_ref,
+                    1 if active else 0,
+                    now,
+                ),
+            )
+
+        await self.conn.commit()
+        return uid
+
+    async def async_delete_shop_user(self, *, username: str) -> None:
+        """Remove a ShopCrib user profile."""
+        uname = username.strip().lower()
+        cur = await self.conn.execute(
+            "DELETE FROM shop_users WHERE username = ?", (uname,)
+        )
+        if cur.rowcount == 0:
+            raise ValueError(f"Shop user '{uname}' was not found")
+        await self.conn.commit()
+
+    async def async_verify_admin_pin(
+        self, username_or_name: str | None, pin: str | None
+    ) -> bool:
+        """Allow shared-kiosk admin elevation when a valid admin ShopCrib PIN is supplied."""
+        if not username_or_name or not pin:
+            return False
+        key = username_or_name.strip().lower()
+        digest = _hash_pin(pin)
+        async with self.conn.execute(
+            """
+            SELECT id FROM shop_users
+            WHERE active = 1
+              AND role = 'admin'
+              AND pin_hash = ?
+              AND (username = ? OR LOWER(display_name) = ?)
+            """,
+            (digest, key, key),
+        ) as cur:
+            return await cur.fetchone() is not None
 
     async def _async_resolve_or_create_location(
         self, location_code: str | None, now: str
@@ -691,7 +834,6 @@ class ShopCribDatabase:
                 ),
             )
 
-        # Automatically link any tools referencing this consumable SKU!
         await self.conn.execute(
             "UPDATE tools SET consumable_item_id = ? WHERE UPPER(COALESCE(consumable_sku, '')) = ?",
             (item_id, sku_clean),
@@ -778,7 +920,7 @@ class ShopCribDatabase:
                 INSERT INTO item_mpns (
                     id, item_id, mpn, manufacturer, min_qty, supplier, supplier_pn,
                     barcode, is_primary, notes, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     mpn_id,
@@ -1942,7 +2084,7 @@ class ShopCribDatabase:
         await self.conn.execute(
             """
             INSERT INTO transactions (op_id, item_id, part_id, action, user_name, notes, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
             (
                 str(uuid.uuid4()),
@@ -2011,16 +2153,22 @@ class ShopCribDatabase:
         """Register or update a tool, master kit, or sub-kit tool by internal Tool Control Number."""
         now = _utc_now()
         tn_clean = tool_num.strip().upper()
-        sn_clean = serial_num.strip().upper() if serial_num and serial_num.strip() else None
+        sn_clean = (
+            serial_num.strip().upper() if serial_num and serial_num.strip() else None
+        )
         mpn_clean = mpn.strip().upper() if mpn and mpn.strip() else None
-        mfg_clean = manufacturer.strip() if manufacturer and manufacturer.strip() else None
+        mfg_clean = (
+            manufacturer.strip() if manufacturer and manufacturer.strip() else None
+        )
         cons_clean = (
             consumable_sku.strip().upper()
             if consumable_sku and consumable_sku.strip()
             else None
         )
         owner_clean = owner.strip() if owner and owner.strip() else None
-        base_clean = home_base.strip().upper() if home_base and home_base.strip() else None
+        base_clean = (
+            home_base.strip().upper() if home_base and home_base.strip() else None
+        )
 
         parent_id: str | None = None
         if parent_tool_num and parent_tool_num.strip():
@@ -2047,7 +2195,6 @@ class ShopCribDatabase:
                 c_row, _, _ = await self._async_resolve_item_or_mpn(cons_clean)
                 cons_item_id = c_row["id"]
             except ValueError:
-                # Allow storing consumable P/N text even if not yet created in items catalog!
                 cons_item_id = None
 
         home_loc_id = await self._async_resolve_or_create_location(
@@ -2182,7 +2329,6 @@ class ShopCribDatabase:
                     f"Cannot check out '{tn_clean}': current status is '{cur_status}'"
                 )
 
-            # Kit FOD & Serviceability Guardrail: block kit checkout if any sub-tool inside is down!
             subtools: list[aiosqlite.Row] = []
             if is_kit and cascade_subtools:
                 async with self.conn.execute(
@@ -2243,7 +2389,6 @@ class ShopCribDatabase:
                 (who, tgt_clean, asset_id, wo_id, now, cur_loc_id, now, tool_id),
             )
 
-            # Cascade checkout down to available sub-tools inside the kit
             cascaded = 0
             for sub in subtools:
                 if sub["status"] == "available":
@@ -2297,7 +2442,6 @@ class ShopCribDatabase:
                 "cascaded_subtools": cascaded,
             }
 
-        # CHECK-IN PATH
         if cur_status == "retired":
             raise ValueError(
                 f"Tool '{tn_clean}' is retired; use set_tool_status to restore it"
@@ -2335,7 +2479,6 @@ class ShopCribDatabase:
             (next_loc_id, now, tool_id),
         )
 
-        # Cascade check-in ONLY to sub-tools checked out with this kit (leaves separately pulled or lost/damaged sub-tools flagged!)
         cascaded_in = 0
         if is_kit and cascade_subtools:
             async with self.conn.execute(
@@ -2435,7 +2578,6 @@ class ShopCribDatabase:
             current_location_code, now
         )
         if status_clean == "available" and cur_loc_id is None:
-            # Returning to serviceable defaults current location back to home crib slot unless overridden
             cur_loc_id = row["home_location_id"]
 
         if status_clean == "checked_out":
@@ -2583,9 +2725,10 @@ class ShopCribDatabase:
         asset_identifier: str | None = None,
         client_name: str | None = None,
         due_date: str | None = None,
+        user_name: str | None = None,
         notes: str | None = None,
     ) -> str:
-        """Create a new work order (auto-creating client/asset stubs if provided)."""
+        """Create or update a work order (auto-creating client/asset stubs if provided)."""
         now = _utc_now()
         wo_clean = wo_number.strip().upper()
         client_id: str | None = None
@@ -2630,8 +2773,71 @@ class ShopCribDatabase:
             """,
             (wo_id, wo_clean, client_id, asset_id, title, due_date, now, notes, now),
         )
+        await self.conn.execute(
+            """
+            INSERT INTO transactions (op_id, wo_id, action, user_name, notes, created_at)
+            VALUES (?, ?, 'create_work_order', ?, ?, ?)
+            """,
+            (str(uuid.uuid4()), wo_id, user_name, f"Opened {wo_clean}: {title}", now),
+        )
         await self.conn.commit()
         return wo_id
+
+    async def async_set_work_order_status(
+        self,
+        *,
+        wo_number: str,
+        status: str,
+        meter_out: float | None = None,
+        user_name: str | None = None,
+        notes: str | None = None,
+    ) -> dict[str, Any]:
+        """Update Work Order status (open, in_progress, awaiting_parts, completed, cancelled)."""
+        now = _utc_now()
+        wo_clean = wo_number.strip().upper()
+        st_clean = status.strip().lower()
+        if st_clean not in VALID_WO_STATUSES:
+            raise ValueError(
+                f"Invalid WO status '{st_clean}'. Expected one of: {', '.join(VALID_WO_STATUSES)}"
+            )
+
+        async with self.conn.execute(
+            "SELECT id FROM work_orders WHERE wo_number = ?", (wo_clean,)
+        ) as cur:
+            row = await cur.fetchone()
+            if not row:
+                raise ValueError(f"Work Order '{wo_clean}' not found")
+            wo_id = row["id"]
+
+        closed_at = now if st_clean in ("completed", "cancelled") else None
+        await self.conn.execute(
+            """
+            UPDATE work_orders
+            SET status = ?,
+                meter_out = COALESCE(?, meter_out),
+                closed_at = ?,
+                notes = COALESCE(?, notes),
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (st_clean, meter_out, closed_at, notes, now, wo_id),
+        )
+        await self.conn.execute(
+            """
+            INSERT INTO transactions (op_id, wo_id, action, user_name, notes, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(uuid.uuid4()),
+                wo_id,
+                f"wo_status:{st_clean}",
+                user_name,
+                notes or f"{wo_clean} -> {st_clean}",
+                now,
+            ),
+        )
+        await self.conn.commit()
+        return {"status": "ok", "wo_number": wo_clean, "wo_status": st_clean}
 
     async def async_set_reorder_dismissed(self, item_id: str, dismissed: bool) -> None:
         """Mark or unmark a low-stock item as ordered/completed in the HA Todo list."""
@@ -2662,6 +2868,17 @@ class ShopCribDatabase:
             "SELECT COUNT(*) AS cnt FROM items WHERE archived = 0"
         ) as cur:
             total_skus = (await cur.fetchone())["cnt"]
+
+        async with self.conn.execute(
+            """
+            SELECT username, display_name, role, cert_ref, badge_uid,
+                   CASE WHEN pin_hash IS NOT NULL THEN 1 ELSE 0 END AS has_pin
+            FROM shop_users
+            WHERE active = 1
+            ORDER BY role ASC, display_name ASC
+            """
+        ) as cur:
+            shop_users = [dict(r) for r in await cur.fetchall()]
 
         async with self.conn.execute(
             """
@@ -2843,7 +3060,6 @@ class ShopCribDatabase:
         ) as cur:
             quarantine_parts = [dict(r) for r in await cur.fetchall()]
 
-        # Full Tool Crib roster (Kits, Sub-Tools, Home vs Current Location, Loaned Owner, Consumable P/N)
         async with self.conn.execute(
             """
             SELECT t.id, t.tool_num, pt.tool_num AS parent_tool_num, t.is_kit,
@@ -2871,9 +3087,7 @@ class ShopCribDatabase:
             for t in all_active_tools
             if t["status"] in ("out_for_cal", "damaged", "lost")
         ]
-        loaned_tools = [
-            t for t in all_active_tools if t["owner"] or t["home_base"]
-        ]
+        loaned_tools = [t for t in all_active_tools if t["owner"] or t["home_base"]]
         displaced_tools = [
             t
             for t in all_active_tools
@@ -2918,6 +3132,7 @@ class ShopCribDatabase:
 
         return {
             "total_skus": total_skus,
+            "shop_users": shop_users,
             "mpn_xrefs": mpn_xrefs,
             "low_stock": low_stock,
             "expiring_lots": expiring_lots,
@@ -3005,7 +3220,7 @@ class ShopCribDatabase:
             """
             SELECT wo_number, title, due_date
             FROM work_orders
-            WHERE status != 'completed' AND due_date BETWEEN ? AND ?
+            WHERE status NOT IN ('completed', 'cancelled') AND due_date BETWEEN ? AND ?
             """,
             (start_date, end_date),
         ) as cur:
