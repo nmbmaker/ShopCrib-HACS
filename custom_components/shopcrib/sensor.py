@@ -117,7 +117,13 @@ SENSORS: tuple[ShopCribSensorDescription, ...] = (
         icon="mdi:clipboard-text-clock-outline",
         state_class=SensorStateClass.MEASUREMENT,
         value_fn=lambda d: len(d["active_work_orders"]),
-        attr_fn=lambda d: {"work_orders": d["active_work_orders"][:25]},
+        attr_fn=lambda d: {
+            "work_orders": d["active_work_orders"][:25],
+            "next_wo_preview": d.get("next_wo_preview"),
+            "wo_pattern": d.get("wo_pattern"),
+            "wo_reset_period": d.get("wo_reset_period"),
+            "wo_next_seq": d.get("wo_next_seq"),
+        },
     ),
     ShopCribSensorDescription(
         key="unpaid_invoices",
