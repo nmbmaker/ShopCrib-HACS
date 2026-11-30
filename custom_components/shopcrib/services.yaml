@@ -102,6 +102,33 @@ adjust_stock:
       selector:
         text:
 
+delete_item:
+  name: Admin Delete / Retire SKU
+  description: Remove a discontinued SKU from ShopCrib (Admin users only). Archives if linked to past Work Orders unless Force Purge is enabled.
+  fields:
+    sku:
+      name: SKU / Part Number
+      required: true
+      example: "AN3-4A"
+      selector:
+        text:
+    force_purge:
+      name: Force Hard Purge
+      description: Permanently erase SKU even if referenced on historical Work Orders.
+      default: false
+      selector:
+        boolean:
+    user_name:
+      name: Admin Name
+      example: "Nathan"
+      selector:
+        text:
+    notes:
+      name: Reason / Audit Note
+      example: "No longer stocking this size"
+      selector:
+        text:
+
 upsert_tool:
   name: Register or Update Tool
   description: Add a serialized or calibrated tool to the crib.
