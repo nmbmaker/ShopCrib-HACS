@@ -326,24 +326,41 @@ def _async_register_services(hass: HomeAssistant) -> None:
 
     async def handle_upsert_tool(call: ServiceCall) -> None:
         rt = _resolve_target_runtime(hass, call)
-        await rt.db.async_upsert_tool(
-            name=call.data["name"],
-            serial_num=call.data["serial_num"],
-            cal_due_date=call.data.get("cal_due_date"),
-            cal_interval_days=call.data.get("cal_interval_days"),
-            barcode=call.data.get("barcode"),
-            cert_ref=call.data.get("cert_ref"),
-            notes=call.data.get("notes"),
-        )
+        try:
+            await rt.db.async_upsert_tool(
+                tool_num=call.data["tool_num"],
+                name=call.data["name"],
+                is_kit=call.data.get("is_kit", False),
+                parent_tool_num=call.data.get("parent_tool_num"),
+                manufacturer=call.data.get("manufacturer"),
+                mpn=call.data.get("mpn"),
+                serial_num=call.data.get("serial_num"),
+                consumable_sku=call.data.get("consumable_sku"),
+                home_location_code=call.data.get("home_location_code"),
+                current_location_code=call.data.get("current_location_code"),
+                owner=call.data.get("owner"),
+                home_base=call.data.get("home_base"),
+                cal_due_date=call.data.get("cal_due_date"),
+                cal_interval_days=call.data.get("cal_interval_days"),
+                barcode=call.data.get("barcode"),
+                cert_ref=call.data.get("cert_ref"),
+                notes=call.data.get("notes"),
+            )
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
         await rt.coordinator.async_request_refresh()
 
     async def handle_checkout_tool(call: ServiceCall) -> None:
         rt = _resolve_target_runtime(hass, call)
         try:
             await rt.db.async_set_tool_checkout(
-                serial_num=call.data["serial_num"],
+                tool_num=call.data["tool_num"],
                 checked_out=True,
                 user_name=call.data.get("user_name"),
+                target=call.data.get("target"),
+                wo_number=call.data.get("wo_number"),
+                current_location_code=call.data.get("current_location_code"),
+                cascade_subtools=call.data.get("cascade_subtools", True),
                 notes=call.data.get("notes"),
             )
         except ValueError as err:
@@ -354,9 +371,12 @@ def _async_register_services(hass: HomeAssistant) -> None:
         rt = _resolve_target_runtime(hass, call)
         try:
             await rt.db.async_set_tool_checkout(
-                serial_num=call.data["serial_num"],
+                tool_num=call.data["tool_num"],
                 checked_out=False,
                 user_name=call.data.get("user_name"),
+                current_location_code=call.data.get("current_location_code"),
+                return_to_home_location=call.data.get("return_to_home_location", True),
+                cascade_subtools=call.data.get("cascade_subtools", True),
                 notes=call.data.get("notes"),
             )
         except ValueError as err:
@@ -369,8 +389,9 @@ def _async_register_services(hass: HomeAssistant) -> None:
         rt = _resolve_target_runtime(hass, call)
         try:
             await rt.db.async_set_tool_status(
-                serial_num=call.data["serial_num"],
+                tool_num=call.data["tool_num"],
                 status=call.data["status"],
+                current_location_code=call.data.get("current_location_code"),
                 cal_due_date=call.data.get("cal_due_date"),
                 reset_cal_from_today=call.data.get("reset_cal_from_today", False),
                 cert_ref=call.data.get("cert_ref"),
@@ -386,7 +407,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
         rt = _resolve_target_runtime(hass, call)
         try:
             await rt.db.async_delete_tool(
-                serial_num=call.data["serial_num"],
+                tool_num=call.data["tool_num"],
                 force_purge=call.data.get("force_purge", False),
                 user_name=call.data.get("user_name"),
                 notes=call.data.get("notes"),
@@ -615,8 +636,18 @@ def _async_register_services(hass: HomeAssistant) -> None:
         schema=vol.Schema(
             {
                 vol.Optional("entry_id"): cv.string,
+                vol.Required("tool_num"): cv.string,
                 vol.Required("name"): cv.string,
-                vol.Required("serial_num"): cv.string,
+                vol.Optional("is_kit", default=False): cv.boolean,
+                vol.Optional("parent_tool_num"): cv.string,
+                vol.Optional("manufacturer"): cv.string,
+                vol.Optional("mpn"): cv.string,
+                vol.Optional("serial_num"): cv.string,
+                vol.Optional("consumable_sku"): cv.string,
+                vol.Optional("home_location_code"): cv.string,
+                vol.Optional("current_location_code"): cv.string,
+                vol.Optional("owner"): cv.string,
+                vol.Optional("home_base"): cv.string,
                 vol.Optional("cal_due_date"): cv.string,
                 vol.Optional("cal_interval_days"): vol.Coerce(int),
                 vol.Optional("barcode"): cv.string,
@@ -633,8 +664,12 @@ def _async_register_services(hass: HomeAssistant) -> None:
         schema=vol.Schema(
             {
                 vol.Optional("entry_id"): cv.string,
-                vol.Required("serial_num"): cv.string,
+                vol.Required("tool_num"): cv.string,
                 vol.Optional("user_name"): cv.string,
+                vol.Optional("target"): cv.string,
+                vol.Optional("wo_number"): cv.string,
+                vol.Optional("current_location_code"): cv.string,
+                vol.Optional("cascade_subtools", default=True): cv.boolean,
                 vol.Optional("notes"): cv.string,
             }
         ),
@@ -647,8 +682,11 @@ def _async_register_services(hass: HomeAssistant) -> None:
         schema=vol.Schema(
             {
                 vol.Optional("entry_id"): cv.string,
-                vol.Required("serial_num"): cv.string,
+                vol.Required("tool_num"): cv.string,
                 vol.Optional("user_name"): cv.string,
+                vol.Optional("current_location_code"): cv.string,
+                vol.Optional("return_to_home_location", default=True): cv.boolean,
+                vol.Optional("cascade_subtools", default=True): cv.boolean,
                 vol.Optional("notes"): cv.string,
             }
         ),
@@ -661,8 +699,9 @@ def _async_register_services(hass: HomeAssistant) -> None:
         schema=vol.Schema(
             {
                 vol.Optional("entry_id"): cv.string,
-                vol.Required("serial_num"): cv.string,
+                vol.Required("tool_num"): cv.string,
                 vol.Required("status"): vol.In(VALID_TOOL_STATUSES),
+                vol.Optional("current_location_code"): cv.string,
                 vol.Optional("cal_due_date"): cv.string,
                 vol.Optional("reset_cal_from_today", default=False): cv.boolean,
                 vol.Optional("cert_ref"): cv.string,
@@ -679,7 +718,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
         schema=vol.Schema(
             {
                 vol.Optional("entry_id"): cv.string,
-                vol.Required("serial_num"): cv.string,
+                vol.Required("tool_num"): cv.string,
                 vol.Optional("force_purge", default=False): cv.boolean,
                 vol.Optional("user_name"): cv.string,
                 vol.Optional("notes"): cv.string,
