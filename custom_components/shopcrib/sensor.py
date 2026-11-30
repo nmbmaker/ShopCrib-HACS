@@ -37,6 +37,7 @@ SENSORS: tuple[ShopCribSensorDescription, ...] = (
         attr_fn=lambda d: {
             "mpn_count": len(d.get("mpn_xrefs", [])),
             "mpn_xrefs": d.get("mpn_xrefs", [])[:40],
+            "shop_users": d.get("shop_users", [])[:30],
         },
     ),
     ShopCribSensorDescription(
@@ -48,7 +49,7 @@ SENSORS: tuple[ShopCribSensorDescription, ...] = (
         attr_fn=lambda d: {"items": d["low_stock"][:25]},
     ),
     ShopCribSensorDescription(
-        key="serialized_in_stock",
+        key="serialized_stock",
         name="Serialized Stock",
         icon="mdi:barcode-scan",
         state_class=SensorStateClass.MEASUREMENT,
@@ -59,7 +60,7 @@ SENSORS: tuple[ShopCribSensorDescription, ...] = (
         },
     ),
     ShopCribSensorDescription(
-        key="quarantine_parts",
+        key="quarantine_cores",
         name="Quarantine & Cores",
         icon="mdi:tag-off-outline",
         state_class=SensorStateClass.MEASUREMENT,
