@@ -5,7 +5,7 @@ from __future__ import annotations
 from homeassistant.const import Platform
 
 DOMAIN = "shopcrib"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 PLATFORMS: list[Platform] = [
     Platform.SENSOR,
@@ -32,6 +32,7 @@ DEFAULT_SMTP_PORT = 587
 # Service Names
 SERVICE_UPSERT_ITEM = "upsert_item"
 SERVICE_ADJUST_STOCK = "adjust_stock"
+SERVICE_DELETE_ITEM = "delete_item"
 SERVICE_UPSERT_TOOL = "upsert_tool"
 SERVICE_CHECKOUT_TOOL = "checkout_tool"
 SERVICE_CHECKIN_TOOL = "checkin_tool"
