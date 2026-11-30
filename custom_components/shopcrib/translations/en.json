@@ -1,0 +1,36 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Set Up ShopCrib",
+        "description": "Create a local SQLite-backed parts, tool, and work order crib.",
+        "data": {
+          "crib_name": "Crib / Shop Name",
+          "expiry_warn_days": "Shelf-Life Warning Window (Days)",
+          "cal_warn_days": "Tool Calibration Warning Window (Days)",
+          "currency": "Currency Code"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "A ShopCrib with that name is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "ShopCrib Settings & Outbound Invoice Mail",
+        "data": {
+          "expiry_warn_days": "Shelf-Life Warning Window (Days)",
+          "cal_warn_days": "Tool Calibration Warning Window (Days)",
+          "currency": "Currency Code",
+          "smtp_host": "SMTP Server Host (Optional for Invoices)",
+          "smtp_port": "SMTP Port",
+          "smtp_user": "SMTP Username",
+          "smtp_password": "SMTP App Password",
+          "smtp_sender": "Invoice From Email Address"
+        }
+      }
+    }
+  }
+}
