@@ -542,7 +542,9 @@ class ShopCribDatabase:
                 f"Invalid role '{r_clean}'. Expected one of: {', '.join(VALID_USER_ROLES)}"
             )
         pin_digest = _hash_pin(pin) if pin and pin.strip() else None
-        badge_clean = badge_uid.strip().upper() if badge_uid and badge_uid.strip() else None
+        badge_clean = (
+            badge_uid.strip().upper() if badge_uid and badge_uid.strip() else None
+        )
 
         async with self.conn.execute(
             "SELECT id FROM shop_users WHERE username = ?", (uname,)
@@ -920,7 +922,7 @@ class ShopCribDatabase:
                 INSERT INTO item_mpns (
                     id, item_id, mpn, manufacturer, min_qty, supplier, supplier_pn,
                     barcode, is_primary, notes, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     mpn_id,
@@ -1973,7 +1975,7 @@ class ShopCribDatabase:
             """
             INSERT INTO transactions (
                 op_id, item_id, part_id, wo_id, action, delta_qty, user_name, notes, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 tx_id,
@@ -2084,7 +2086,7 @@ class ShopCribDatabase:
         await self.conn.execute(
             """
             INSERT INTO transactions (op_id, item_id, part_id, action, user_name, notes, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 str(uuid.uuid4()),
