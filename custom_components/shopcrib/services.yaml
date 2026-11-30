@@ -1,23 +1,23 @@
 upsert_item:
   name: Create or Update Catalog Item
-  description: Add a new SKU to ShopCrib or update its thresholds and pricing.
+  description: Add a new internal SKU to ShopCrib or update its pooled thresholds and pricing.
   fields:
     sku:
-      name: SKU / Part Number
+      name: Internal SKU / Part Number
       required: true
-      example: "AN3-4A"
+      example: "OIL-FLT-540"
       selector:
         text:
     name:
       name: Part Name
       required: true
-      example: "Bolt, Machine, Undrilled"
+      example: "Spin-On Full Flow Oil Filter"
       selector:
         text:
     category:
       name: Category
       default: "general"
-      example: "hardware"
+      example: "engine"
       selector:
         text:
     uom:
@@ -28,12 +28,11 @@ upsert_item:
         text:
     is_serialized:
       name: Tracked by Serial Number
-      description: Enable for rotables, avionics, assemblies, or serialized components.
       default: false
       selector:
         boolean:
     min_qty:
-      name: Minimum Stock Threshold
+      name: Pooled Minimum Stock Threshold (Across All MPNs)
       default: 0
       selector:
         number:
@@ -49,78 +48,111 @@ upsert_item:
           max: 100000
           mode: box
     supplier:
-      name: Preferred Supplier
+      name: Default Supplier
       example: "Aircraft Spruce"
       selector:
         text:
     supplier_pn:
-      name: Supplier Part Number
-      example: "04-00304"
+      name: Default Supplier P/N
       selector:
         text:
 
-adjust_stock:
-  name: Adjust Bulk Item Stock
-  description: Add or deduct stock from a bulk/lot-controlled item (supports shelf-life & certs).
+upsert_item_mpn:
+  name: Add or Update Approved Manufacturer P/N (MPN)
+  description: Link an interchangeable manufacturer/vendor part number under an internal SKU (with optional brand-specific min_qty).
   fields:
     sku:
-      name: SKU / Part Number
+      name: Internal Catalog SKU
       required: true
-      example: "AN3-4A"
+      example: "OIL-FLT-540"
       selector:
         text:
-    delta_qty:
-      name: Quantity Change (+/-)
+    mpn:
+      name: Manufacturer Part Number (MPN)
       required: true
-      example: -10
+      example: "AA48110-2"
+      selector:
+        text:
+    manufacturer:
+      name: Manufacturer / Brand
+      example: "Tempest"
+      selector:
+        text:
+    min_qty:
+      name: Brand-Specific Min Qty (Optional)
+      description: Set > 0 if you always want at least this many of this specific brand on the shelf for picky customers.
+      default: 0
       selector:
         number:
-          min: -100000
+          min: 0
           max: 100000
           mode: box
-    lot_number:
-      name: Batch / Lot Number
-      example: "LOT-2026-09"
+    supplier:
+      name: Preferred Vendor for this MPN
+      example: "Aircraft Spruce"
       selector:
         text:
-    exp_date:
-      name: Expiration Date (YYYY-MM-DD)
-      example: "2026-12-15"
-      selector:
-        date:
-    cert_ref:
-      name: Compliance / Cert Reference
-      example: "8130-3 #994812"
+    supplier_pn:
+      name: Vendor Catalog #
+      example: "08-01266"
       selector:
         text:
-    location_code:
-      name: Bin / Location Code
-      example: "RACK-B-C4"
+    barcode:
+      name: Manufacturer UPC / Barcode
       selector:
         text:
-    wo_number:
-      name: Work Order Number
-      example: "WO-1001"
+    is_primary:
+      name: Set as Primary MPN
+      default: false
       selector:
-        text:
-    user_name:
-      name: Technician / User
+        boolean:
+    notes:
+      name: Interchangeability / PMA Notes
       selector:
         text:
 
-delete_item:
-  name: Admin Delete / Retire SKU
-  description: Remove a discontinued SKU from ShopCrib (Admin users only). Archives if linked to past Work Orders or installed serials unless Force Purge is enabled.
+delete_item_mpn:
+  name: Admin Remove Linked MPN
+  description: Remove an MPN cross-reference from an internal SKU without creating a new SKU (Admin only).
   fields:
     sku:
-      name: SKU / Part Number
+      name: Internal Catalog SKU
       required: true
-      example: "AN3-4A"
       selector:
         text:
-    force_purge:
-      name: Force Hard Purge
-      description: Permanently erase SKU even if referenced on historical Work Orders.
+    mpn:
+      name: Manufacturer Part Number (MPN)
+      required: true
+      selector:
+        text:
+    manufacturer:
+      name: Manufacturer (Optional Filter)
+      selector:
+        text:
+
+merge_items:
+  name: Admin Merge Duplicate SKUs
+  description: Merge Source SKU into Target SKU—combines pooled stock while preserving exact per-MPN quantities (Admin only).
+  fields:
+    source_sku:
+      name: Source SKU (Will Be Merged & Removed)
+      required: true
+      example: "CH48110-1"
+      selector:
+        text:
+    target_sku:
+      name: Target Internal SKU (Kept)
+      required: true
+      example: "OIL-FLT-540"
+      selector:
+        text:
+    source_manufacturer:
+      name: Manufacturer of Source SKU
+      example: "Champion"
+      selector:
+        text:
+    keep_source_min_as_mpn_min:
+      name: Keep Source Min Qty as Brand-Specific Min
       default: false
       selector:
         boolean:
@@ -130,25 +162,149 @@ delete_item:
       selector:
         text:
     notes:
+      name: Merge Reason
+      selector:
+        text:
+
+unmerge_mpn:
+  name: Admin Un-Merge / Split MPN into Standalone SKU
+  description: Promote a linked MPN out of a parent SKU into its own standalone SKU and move all lots/serials stamped with that MPN (Admin only).
+  fields:
+    parent_sku:
+      name: Current Parent Internal SKU
+      required: true
+      example: "OIL-FLT-540"
+      selector:
+        text:
+    mpn:
+      name: MPN to Split Out
+      required: true
+      example: "CH48110-1"
+      selector:
+        text:
+    new_sku:
+      name: New Standalone SKU Code (Defaults to MPN)
+      example: "CH48110-1"
+      selector:
+        text:
+    new_name:
+      name: New Part Name (Optional)
+      selector:
+        text:
+    min_qty:
+      name: New SKU Min Threshold
+      selector:
+        number:
+          min: 0
+          max: 100000
+          mode: box
+    move_matching_stock:
+      name: Move Lots & Serials Tagged With This MPN
+      default: true
+      selector:
+        boolean:
+    user_name:
+      name: Admin Name
+      example: "Nathan"
+      selector:
+        text:
+
+adjust_stock:
+  name: Adjust Bulk Item Stock (Brand-Specific or Pooled FEFO)
+  description: Pass an MPN (in SKU or MPN field) for picky brand-locked pulls/receipts, OR pass only the internal SKU to FEFO-cascade across any approved brand.
+  fields:
+    sku:
+      name: Internal SKU or Linked MPN
+      required: true
+      example: "OIL-FLT-540"
+      selector:
+        text:
+    delta_qty:
+      name: Quantity Change (+/-)
+      required: true
+      example: -1
+      selector:
+        number:
+          min: -100000
+          max: 100000
+          mode: box
+    mpn:
+      name: Specific Brand MPN (Optional if customer prefers one MPN)
+      example: "AA48110-2"
+      selector:
+        text:
+    manufacturer:
+      name: Manufacturer (Optional)
+      selector:
+        text:
+    lot_number:
+      name: Batch / Lot Number
+      selector:
+        text:
+    exp_date:
+      name: Expiration Date (YYYY-MM-DD)
+      selector:
+        date:
+    cert_ref:
+      name: Compliance / Cert Reference
+      selector:
+        text:
+    location_code:
+      name: Bin / Location Code
+      selector:
+        text:
+    wo_number:
+      name: Work Order Number
+      selector:
+        text:
+    user_name:
+      name: Technician / User
+      selector:
+        text:
+
+delete_item:
+  name: Admin Delete / Retire SKU
+  description: Remove a discontinued SKU from ShopCrib (Admin users only).
+  fields:
+    sku:
+      name: SKU / Part Number
+      required: true
+      selector:
+        text:
+    force_purge:
+      name: Force Hard Purge
+      default: false
+      selector:
+        boolean:
+    user_name:
+      name: Admin Name
+      selector:
+        text:
+    notes:
       name: Reason / Audit Note
-      example: "No longer stocking this size"
       selector:
         text:
 
 upsert_serialized_part:
   name: Receive or Update Serialized Part
-  description: Register or update an individual serialized component/rotable under a catalog SKU.
+  description: Register or update an individual serialized component under an internal SKU or linked MPN.
   fields:
     sku:
-      name: Catalog SKU / Part Number
+      name: Internal SKU or Linked MPN
       required: true
-      example: "010-01042-00"
       selector:
         text:
     serial_num:
       name: Serial Number
       required: true
-      example: "SN-GSA-401"
+      selector:
+        text:
+    mpn:
+      name: Manufacturer Part Number (Optional)
+      selector:
+        text:
+    manufacturer:
+      name: Manufacturer (Optional)
       selector:
         text:
     condition:
@@ -181,12 +337,10 @@ upsert_serialized_part:
               value: "out_for_repair"
     location_code:
       name: Shelf / Cage Code
-      example: "AVIONICS-SAFE-1"
       selector:
         text:
     cert_ref:
       name: Traceability / Release Cert
-      example: "FAA 8130-3 #77412"
       selector:
         text:
     exp_date:
@@ -220,7 +374,6 @@ upsert_serialized_part:
           mode: box
     user_name:
       name: Received By
-      example: "Nathan"
       selector:
         text:
     notes:
@@ -230,18 +383,16 @@ upsert_serialized_part:
 
 set_serialized_part_status:
   name: Install, Remove, or Quarantine Serialized Part
-  description: Install a serialized unit onto an Asset/Work Order, pull an unserviceable unit to quarantine, or send out for repair/core return.
+  description: Install a serialized unit onto an Asset/Work Order, pull to quarantine, or send out for repair.
   fields:
     sku:
-      name: Catalog SKU / Part Number
+      name: Internal SKU or Linked MPN
       required: true
-      example: "010-01042-00"
       selector:
         text:
     serial_num:
       name: Serial Number
       required: true
-      example: "SN-GSA-401"
       selector:
         text:
     status:
@@ -279,17 +430,14 @@ set_serialized_part_status:
               value: "unserviceable"
     asset_identifier:
       name: Installed Asset (Tail # / VIN / Machine)
-      example: "N596JT"
       selector:
         text:
     wo_number:
       name: Work Order Number
-      example: "WO-2026-001"
       selector:
         text:
     location_code:
       name: Shelf / Quarantine Location
-      example: "RED-TAG-CAGE"
       selector:
         text:
     cert_ref:
@@ -314,7 +462,6 @@ set_serialized_part_status:
           mode: box
     user_name:
       name: Technician / User
-      example: "Nathan"
       selector:
         text:
     notes:
@@ -324,10 +471,10 @@ set_serialized_part_status:
 
 delete_serialized_part:
   name: Admin Scrap / Delete Serialized Part
-  description: Remove a serialized unit (Admin users only). Marks scrapped if linked to past Work Orders unless Force Purge is enabled.
+  description: Remove a serialized unit (Admin users only).
   fields:
     sku:
-      name: Catalog SKU / Part Number
+      name: Internal SKU or Linked MPN
       required: true
       selector:
         text:
@@ -343,7 +490,6 @@ delete_serialized_part:
         boolean:
     user_name:
       name: Admin Name
-      example: "Nathan"
       selector:
         text:
     notes:
@@ -358,23 +504,19 @@ upsert_tool:
     name:
       name: Tool Name
       required: true
-      example: "CDI Torque Wrench 1/4 in-lb"
       selector:
         text:
     serial_num:
       name: Serial Number
       required: true
-      example: "SN-847291"
       selector:
         text:
     cal_due_date:
       name: Calibration Due Date
-      example: "2026-12-20"
       selector:
         date:
     cal_interval_days:
       name: Calibration Interval (Days)
-      example: 365
       selector:
         number:
           min: 1
@@ -383,7 +525,7 @@ upsert_tool:
 
 checkout_tool:
   name: Check Out Tool
-  description: Mark an available tool as checked out from the crib (blocks damaged/lost/out_for_cal tools).
+  description: Mark an available tool as checked out from the crib.
   fields:
     serial_num:
       name: Serial Number
@@ -392,7 +534,6 @@ checkout_tool:
         text:
     user_name:
       name: Checked Out By
-      example: "Nathan"
       selector:
         text:
 
@@ -408,12 +549,11 @@ checkin_tool:
 
 set_tool_status:
   name: Set Tool Status (Damaged / Lost / Out for Cal / Calibrated)
-  description: Flag a tool as damaged, lost, out for calibration, retired, or return it to service (with optional calibration interval reset).
+  description: Flag a tool as damaged, lost, out for calibration, retired, or return it to service.
   fields:
     serial_num:
       name: Serial Number
       required: true
-      example: "SN-847291"
       selector:
         text:
     status:
@@ -434,7 +574,6 @@ set_tool_status:
               value: "retired"
     reset_cal_from_today:
       name: Advance Cal Due Date by Interval
-      description: Automatically set cal_due_date = Today + cal_interval_days when returning from calibration.
       default: false
       selector:
         boolean:
@@ -444,17 +583,14 @@ set_tool_status:
         date:
     cert_ref:
       name: Calibration Certificate #
-      example: "ISO-17025 #CAL-9921"
       selector:
         text:
     user_name:
       name: Updated By
-      example: "Nathan"
       selector:
         text:
     notes:
       name: Condition / Tracking Notes
-      example: "Dropped from wing stand — ratcheting head jammed"
       selector:
         text:
 
@@ -465,18 +601,15 @@ delete_tool:
     serial_num:
       name: Serial Number
       required: true
-      example: "SN-847291"
       selector:
         text:
     force_purge:
       name: Force Hard Purge
-      description: Permanently delete tool row from database instead of retiring.
       default: false
       selector:
         boolean:
     user_name:
       name: Admin Name
-      example: "Nathan"
       selector:
         text:
     notes:
@@ -491,18 +624,15 @@ create_work_order:
     wo_number:
       name: Work Order Number
       required: true
-      example: "WO-2026-001"
       selector:
         text:
     title:
       name: Job Title / Summary
       required: true
-      example: "Annual Condition Inspection"
       selector:
         text:
     asset_identifier:
       name: Asset ID (Tail # / VIN / Machine)
-      example: "N596JT"
       selector:
         text:
     client_name:
