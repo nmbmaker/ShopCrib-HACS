@@ -28,7 +28,7 @@ async def async_setup_entry(
 class ShopCribReorderTodoEntity(
     CoordinatorEntity[ShopCribCoordinator], TodoListEntity
 ):
-    """To-Do list surfacing all SKUs below minimum stock."""
+    """To-Do list surfacing all SKUs or specific MPNs below minimum stock."""
 
     _attr_has_entity_name = True
     _attr_name = "Reorder List"
@@ -43,23 +43,32 @@ class ShopCribReorderTodoEntity(
 
     @property
     def todo_items(self) -> list[TodoItem]:
-        """Build To-Do items dynamically from low-stock query."""
+        """Build To-Do items dynamically from pooled and brand-specific low-stock query."""
         items: list[TodoItem] = []
         for row in self.coordinator.data.get("low_stock", []):
             shortage = max(
                 float(row["reorder_qty"]),
-                float(row["min_qty"]) - float(row["current_qty"]),
+                max(0.0, float(row["min_qty"]) - float(row["current_qty"])),
+                1.0,
+            )
+            brand_alert = (
+                f" [Brand Low: {row['mpn_shortages']}]"
+                if row.get("mpn_shortages")
+                else ""
             )
             supplier_str = ""
             if row.get("supplier"):
                 pn = f" ({row['supplier_pn']})" if row.get("supplier_pn") else ""
                 supplier_str = f" | Supplier: {row['supplier']}{pn}"
+            mpn_str = (
+                f" | Approved MPNs: {row['alt_mpns']}" if row.get("alt_mpns") else ""
+            )
 
             items.append(
                 TodoItem(
                     uid=row["id"],
-                    summary=f"{row['sku']} — {row['name']} (Have: {row['current_qty']:g}, Order: {shortage:g} {row['uom']})",
-                    description=f"Min Qty: {row['min_qty']:g} {row['uom']}{supplier_str}",
+                    summary=f"{row['sku']} — {row['name']} (Pooled: {row['current_qty']:g}, Order: {shortage:g} {row['uom']}){brand_alert}",
+                    description=f"Pooled Min: {row['min_qty']:g} {row['uom']}{supplier_str}{mpn_str}",
                     status=(
                         TodoItemStatus.COMPLETED
                         if row["is_dismissed"]
