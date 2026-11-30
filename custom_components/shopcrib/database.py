@@ -6,26 +6,41 @@ from datetime import date, datetime, timedelta, timezone
 import hashlib
 import logging
 from pathlib import Path
+import re
 from typing import Any
 import uuid
 
 import aiosqlite
 
 from .const import (
+    DEFAULT_WO_PATTERN,
+    DEFAULT_WO_RESET_PERIOD,
     SCHEMA_VERSION,
     VALID_PART_CONDITIONS,
     VALID_PART_STATUSES,
     VALID_TOOL_STATUSES,
     VALID_USER_ROLES,
+    VALID_WO_RESET_PERIODS,
     VALID_WO_STATUSES,
 )
 
 _LOGGER = logging.getLogger(__name__)
 
+_SEQ_TOKEN_RE = re.compile(r"\{SEQ(?::(\d+))?\}", re.IGNORECASE)
+
 SCHEMA_V1_SQL = """
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER PRIMARY KEY,
     applied_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS number_sequences (
+    seq_key TEXT PRIMARY KEY,
+    pattern TEXT NOT NULL,
+    reset_period TEXT NOT NULL DEFAULT 'yearly',
+    active_bucket TEXT NOT NULL,
+    next_val INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS shop_users (
@@ -291,6 +306,39 @@ def _hash_pin(pin: str) -> str:
     return hashlib.sha256(pin.strip().encode("utf-8")).hexdigest()
 
 
+def _period_bucket(reset_period: str, ref_date: date) -> str:
+    """Compute the active reset bucket string for a sequence."""
+    if reset_period == "yearly":
+        return f"{ref_date.year:04d}"
+    if reset_period == "monthly":
+        return f"{ref_date.year:04d}-{ref_date.month:02d}"
+    return "ALL"
+
+
+def _render_number_pattern(pattern: str, seq_val: int, ref_date: date) -> str:
+    """Format a sequence number using {YYYY}, {YY}, {MM}, {DD}, and {SEQ:N} tokens."""
+    out = pattern.strip()
+    replacements = {
+        "{YYYY}": f"{ref_date.year:04d}",
+        "{yyyy}": f"{ref_date.year:04d}",
+        "{YY}": f"{ref_date.year % 100:02d}",
+        "{yy}": f"{ref_date.year % 100:02d}",
+        "{MM}": f"{ref_date.month:02d}",
+        "{mm}": f"{ref_date.month:02d}",
+        "{DD}": f"{ref_date.day:02d}",
+        "{dd}": f"{ref_date.day:02d}",
+    }
+    for token, val in replacements.items():
+        out = out.replace(token, val)
+
+    def _seq_repl(match: re.Match[str]) -> str:
+        width_str = match.group(1)
+        width = int(width_str) if width_str else 0
+        return f"{seq_val:0{width}d}" if width > 0 else str(seq_val)
+
+    return _SEQ_TOKEN_RE.sub(_seq_repl, out).upper()
+
+
 class ShopCribDatabase:
     """Async SQLite manager for a single ShopCrib instance."""
 
@@ -299,7 +347,11 @@ class ShopCribDatabase:
         self._db_path = db_path
         self._conn: aiosqlite.Connection | None = None
 
-    async def async_initialize(self) -> None:
+    async def async_initialize(
+        self,
+        default_wo_pattern: str = DEFAULT_WO_PATTERN,
+        default_wo_reset: str = DEFAULT_WO_RESET_PERIOD,
+    ) -> None:
         """Open connection, enable WAL & foreign keys, and run migrations."""
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = await aiosqlite.connect(str(self._db_path))
@@ -421,6 +473,23 @@ class ShopCribDatabase:
                 "INSERT INTO schema_version (version, applied_at) VALUES (7, ?)",
                 (_utc_now(),),
             )
+
+        if current_ver < 8:
+            await self._conn.execute(
+                "INSERT INTO schema_version (version, applied_at) VALUES (8, ?)",
+                (_utc_now(),),
+            )
+
+        # Ensure default Work Order number sequence row exists
+        today_bucket = _period_bucket(default_wo_reset, date.today())
+        await self._conn.execute(
+            """
+            INSERT OR IGNORE INTO number_sequences (
+                seq_key, pattern, reset_period, active_bucket, next_val, updated_at
+            ) VALUES ('work_order', ?, ?, ?, 1, ?)
+            """,
+            (default_wo_pattern, default_wo_reset, today_bucket, _utc_now()),
+        )
 
         await self._conn.commit()
         _LOGGER.debug(
@@ -922,7 +991,7 @@ class ShopCribDatabase:
                 INSERT INTO item_mpns (
                     id, item_id, mpn, manufacturer, min_qty, supplier, supplier_pn,
                     barcode, is_primary, notes, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     mpn_id,
@@ -2716,23 +2785,159 @@ class ShopCribDatabase:
         return {"status": "ok", "tool_num": tn_clean, "mode": mode}
 
     # ---------------------------------------------------------------------
-    # Work Order Operations
+    # Work Order Numbering Sequences & Lifecycle Operations
     # ---------------------------------------------------------------------
+
+    async def async_configure_wo_numbering(
+        self,
+        *,
+        pattern: str | None = None,
+        reset_period: str | None = None,
+        next_seq: int | None = None,
+        user_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Configure Work Order auto-numbering pattern, reset period, and starting counter."""
+        now = _utc_now()
+        today = date.today()
+
+        async with self.conn.execute(
+            "SELECT * FROM number_sequences WHERE seq_key = 'work_order'"
+        ) as cur:
+            row = await cur.fetchone()
+
+        eff_pattern = (
+            pattern.strip()
+            if pattern and pattern.strip()
+            else (row["pattern"] if row else DEFAULT_WO_PATTERN)
+        )
+        if not _SEQ_TOKEN_RE.search(eff_pattern):
+            raise ValueError(
+                f"Pattern '{eff_pattern}' must contain a {{SEQ}} or {{SEQ:N}} token (e.g. '{{YYYY}}-{{SEQ:5}}')"
+            )
+
+        eff_reset = (
+            reset_period.strip().lower()
+            if reset_period and reset_period.strip()
+            else (row["reset_period"] if row else DEFAULT_WO_RESET_PERIOD)
+        )
+        if eff_reset not in VALID_WO_RESET_PERIODS:
+            raise ValueError(
+                f"Invalid reset_period '{eff_reset}'. Expected one of: {', '.join(VALID_WO_RESET_PERIODS)}"
+            )
+
+        target_bucket = _period_bucket(eff_reset, today)
+        if next_seq is not None:
+            if int(next_seq) < 1:
+                raise ValueError("next_seq must be >= 1")
+            eff_next = int(next_seq)
+        elif row:
+            eff_next = 1 if row["active_bucket"] != target_bucket else int(row["next_val"])
+        else:
+            eff_next = 1
+
+        await self.conn.execute(
+            """
+            INSERT INTO number_sequences (
+                seq_key, pattern, reset_period, active_bucket, next_val, updated_at
+            ) VALUES ('work_order', ?, ?, ?, ?, ?)
+            ON CONFLICT(seq_key) DO UPDATE SET
+                pattern = excluded.pattern,
+                reset_period = excluded.reset_period,
+                active_bucket = excluded.active_bucket,
+                next_val = excluded.next_val,
+                updated_at = excluded.updated_at
+            """,
+            (eff_pattern, eff_reset, target_bucket, eff_next, now),
+        )
+
+        preview = _render_number_pattern(eff_pattern, eff_next, today)
+        if user_name:
+            await self.conn.execute(
+                """
+                INSERT INTO transactions (op_id, action, user_name, notes, created_at)
+                VALUES (?, 'configure_wo_numbering', ?, ?, ?)
+                """,
+                (
+                    str(uuid.uuid4()),
+                    user_name,
+                    f"Set WO numbering -> pattern='{eff_pattern}', reset='{eff_reset}', next={preview}",
+                    now,
+                ),
+            )
+
+        await self.conn.commit()
+        return {
+            "status": "ok",
+            "pattern": eff_pattern,
+            "reset_period": eff_reset,
+            "next_seq": eff_next,
+            "next_preview": preview,
+        }
+
+    async def _async_allocate_next_wo_number(self, now: str) -> str:
+        """Atomically allocate the next unique Work Order number per shop configuration."""
+        today = date.today()
+        async with self.conn.execute(
+            "SELECT * FROM number_sequences WHERE seq_key = 'work_order'"
+        ) as cur:
+            row = await cur.fetchone()
+
+        pattern = row["pattern"] if row else DEFAULT_WO_PATTERN
+        reset_period = row["reset_period"] if row else DEFAULT_WO_RESET_PERIOD
+        bucket = _period_bucket(reset_period, today)
+        candidate_seq = (
+            int(row["next_val"])
+            if (row and row["active_bucket"] == bucket)
+            else 1
+        )
+
+        # Skip past any manually-created numbers that already occupy a slot
+        while True:
+            wo_candidate = _render_number_pattern(pattern, candidate_seq, today)
+            async with self.conn.execute(
+                "SELECT 1 FROM work_orders WHERE wo_number = ?", (wo_candidate,)
+            ) as cur:
+                if not await cur.fetchone():
+                    break
+            candidate_seq += 1
+
+        await self.conn.execute(
+            """
+            INSERT INTO number_sequences (
+                seq_key, pattern, reset_period, active_bucket, next_val, updated_at
+            ) VALUES ('work_order', ?, ?, ?, ?, ?)
+            ON CONFLICT(seq_key) DO UPDATE SET
+                active_bucket = excluded.active_bucket,
+                next_val = excluded.next_val,
+                updated_at = excluded.updated_at
+            """,
+            (pattern, reset_period, bucket, candidate_seq + 1, now),
+        )
+        return wo_candidate
 
     async def async_create_work_order(
         self,
         *,
-        wo_number: str,
         title: str,
+        wo_number: str | None = None,
         asset_identifier: str | None = None,
         client_name: str | None = None,
         due_date: str | None = None,
         user_name: str | None = None,
         notes: str | None = None,
-    ) -> str:
-        """Create or update a work order (auto-creating client/asset stubs if provided)."""
+    ) -> dict[str, str]:
+        """Create a work order using auto-sequence numbering when wo_number is omitted/blank."""
         now = _utc_now()
-        wo_clean = wo_number.strip().upper()
+        if wo_number and wo_number.strip():
+            wo_clean = wo_number.strip().upper()
+            async with self.conn.execute(
+                "SELECT 1 FROM work_orders WHERE wo_number = ?", (wo_clean,)
+            ) as cur:
+                if await cur.fetchone():
+                    raise ValueError(f"Work Order '{wo_clean}' already exists")
+        else:
+            wo_clean = await self._async_allocate_next_wo_number(now)
+
         client_id: str | None = None
         asset_id: str | None = None
 
@@ -2783,7 +2988,7 @@ class ShopCribDatabase:
             (str(uuid.uuid4()), wo_id, user_name, f"Opened {wo_clean}: {title}", now),
         )
         await self.conn.commit()
-        return wo_id
+        return {"wo_id": wo_id, "wo_number": wo_clean}
 
     async def async_set_work_order_status(
         self,
@@ -3123,6 +3328,21 @@ class ShopCribDatabase:
         ) as cur:
             active_wos = [dict(r) for r in await cur.fetchall()]
 
+        # Compute live preview of the next auto-generated Work Order number
+        async with self.conn.execute(
+            "SELECT * FROM number_sequences WHERE seq_key = 'work_order'"
+        ) as cur:
+            seq_row = await cur.fetchone()
+        wo_pattern = seq_row["pattern"] if seq_row else DEFAULT_WO_PATTERN
+        wo_reset = seq_row["reset_period"] if seq_row else DEFAULT_WO_RESET_PERIOD
+        cur_bucket = _period_bucket(wo_reset, today)
+        wo_next_seq = (
+            int(seq_row["next_val"])
+            if (seq_row and seq_row["active_bucket"] == cur_bucket)
+            else 1
+        )
+        next_wo_preview = _render_number_pattern(wo_pattern, wo_next_seq, today)
+
         async with self.conn.execute(
             """
             SELECT COUNT(*) AS cnt, COALESCE(SUM(total - amount_paid), 0) AS balance
@@ -3149,6 +3369,10 @@ class ShopCribDatabase:
             "displaced_tools": displaced_tools,
             "calibrations_due": calibrations_due,
             "active_work_orders": active_wos,
+            "wo_pattern": wo_pattern,
+            "wo_reset_period": wo_reset,
+            "wo_next_seq": wo_next_seq,
+            "next_wo_preview": next_wo_preview,
             "unpaid_invoice_count": inv_row["cnt"],
             "unpaid_invoice_balance": round(float(inv_row["balance"]), 2),
         }
