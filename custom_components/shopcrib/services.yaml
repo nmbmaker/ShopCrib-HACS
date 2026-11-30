@@ -32,7 +32,7 @@ upsert_item:
       selector:
         boolean:
     min_qty:
-      name: Pooled Minimum Stock Threshold (Across All MPNs)
+      name: Pooled Minimum Stock Threshold
       default: 0
       selector:
         number:
@@ -49,7 +49,6 @@ upsert_item:
           mode: box
     supplier:
       name: Default Supplier
-      example: "Aircraft Spruce"
       selector:
         text:
     supplier_pn:
@@ -59,28 +58,24 @@ upsert_item:
 
 upsert_item_mpn:
   name: Add or Update Approved Manufacturer P/N (MPN)
-  description: Link an interchangeable manufacturer/vendor part number under an internal SKU (with optional brand-specific min_qty).
+  description: Link an interchangeable manufacturer/vendor part number under an internal SKU.
   fields:
     sku:
       name: Internal Catalog SKU
       required: true
-      example: "OIL-FLT-540"
       selector:
         text:
     mpn:
       name: Manufacturer Part Number (MPN)
       required: true
-      example: "AA48110-2"
       selector:
         text:
     manufacturer:
       name: Manufacturer / Brand
-      example: "Tempest"
       selector:
         text:
     min_qty:
       name: Brand-Specific Min Qty (Optional)
-      description: Set > 0 if you always want at least this many of this specific brand on the shelf for picky customers.
       default: 0
       selector:
         number:
@@ -89,12 +84,10 @@ upsert_item_mpn:
           mode: box
     supplier:
       name: Preferred Vendor for this MPN
-      example: "Aircraft Spruce"
       selector:
         text:
     supplier_pn:
       name: Vendor Catalog #
-      example: "08-01266"
       selector:
         text:
     barcode:
@@ -113,7 +106,7 @@ upsert_item_mpn:
 
 delete_item_mpn:
   name: Admin Remove Linked MPN
-  description: Remove an MPN cross-reference from an internal SKU without creating a new SKU (Admin only).
+  description: Remove an MPN cross-reference from an internal SKU (Admin only).
   fields:
     sku:
       name: Internal Catalog SKU
@@ -137,18 +130,15 @@ merge_items:
     source_sku:
       name: Source SKU (Will Be Merged & Removed)
       required: true
-      example: "CH48110-1"
       selector:
         text:
     target_sku:
       name: Target Internal SKU (Kept)
       required: true
-      example: "OIL-FLT-540"
       selector:
         text:
     source_manufacturer:
       name: Manufacturer of Source SKU
-      example: "Champion"
       selector:
         text:
     keep_source_min_as_mpn_min:
@@ -158,7 +148,6 @@ merge_items:
         boolean:
     user_name:
       name: Admin Name
-      example: "Nathan"
       selector:
         text:
     notes:
@@ -168,23 +157,20 @@ merge_items:
 
 unmerge_mpn:
   name: Admin Un-Merge / Split MPN into Standalone SKU
-  description: Promote a linked MPN out of a parent SKU into its own standalone SKU and move all lots/serials stamped with that MPN (Admin only).
+  description: Promote a linked MPN out of a parent SKU into its own standalone SKU and move tagged lots/serials (Admin only).
   fields:
     parent_sku:
       name: Current Parent Internal SKU
       required: true
-      example: "OIL-FLT-540"
       selector:
         text:
     mpn:
       name: MPN to Split Out
       required: true
-      example: "CH48110-1"
       selector:
         text:
     new_sku:
       name: New Standalone SKU Code (Defaults to MPN)
-      example: "CH48110-1"
       selector:
         text:
     new_name:
@@ -205,32 +191,28 @@ unmerge_mpn:
         boolean:
     user_name:
       name: Admin Name
-      example: "Nathan"
       selector:
         text:
 
 adjust_stock:
-  name: Adjust Bulk Item Stock (Brand-Specific or Pooled FEFO)
-  description: Pass an MPN (in SKU or MPN field) for picky brand-locked pulls/receipts, OR pass only the internal SKU to FEFO-cascade across any approved brand.
+  name: Adjust Bulk Item Stock
+  description: Pass an MPN for picky brand-locked pulls/receipts, OR pass only the internal SKU to FEFO-cascade across any approved brand.
   fields:
     sku:
       name: Internal SKU or Linked MPN
       required: true
-      example: "OIL-FLT-540"
       selector:
         text:
     delta_qty:
       name: Quantity Change (+/-)
       required: true
-      example: -1
       selector:
         number:
           min: -100000
           max: 100000
           mode: box
     mpn:
-      name: Specific Brand MPN (Optional if customer prefers one MPN)
-      example: "AA48110-2"
+      name: Specific Brand MPN (Optional)
       selector:
         text:
     manufacturer:
@@ -498,17 +480,70 @@ delete_serialized_part:
         text:
 
 upsert_tool:
-  name: Register or Update Tool
-  description: Add a serialized or calibrated tool to the crib.
+  name: Register or Update Tool / Kit / Sub-Tool
+  description: Add or update a tool, master kit, or sub-kit tool using an internal Tool Control Number.
   fields:
-    name:
-      name: Tool Name
+    tool_num:
+      name: Internal Tool Control #
       required: true
+      example: "TC-200"
+      selector:
+        text:
+    name:
+      name: Tool / Kit Name
+      required: true
+      example: "DMC Safe-T-Cable Kit (.032)"
+      selector:
+        text:
+    is_kit:
+      name: Master Tool Kit
+      description: Enable if this control number represents a kit/box containing sub-tools.
+      default: false
+      selector:
+        boolean:
+    parent_tool_num:
+      name: Parent Kit Control # (For Sub-Tools)
+      example: "TC-200"
+      selector:
+        text:
+    manufacturer:
+      name: Manufacturer
+      example: "Daniels Manufacturing (DMC)"
+      selector:
+        text:
+    mpn:
+      name: Manufacturer Part Number (MPN)
+      example: "SGT320-C"
       selector:
         text:
     serial_num:
-      name: Serial Number
-      required: true
+      name: Manufacturer Serial # (If Applicable)
+      example: "SN-847291"
+      selector:
+        text:
+    consumable_sku:
+      name: Associated Consumable / Refill P/N
+      example: "C10-318"
+      selector:
+        text:
+    home_location_code:
+      name: Normal / Home Storage Location
+      example: "SHADOW-A2"
+      selector:
+        text:
+    current_location_code:
+      name: Current Storage Location (Defaults to Home)
+      example: "TRAILER-CRIB-1"
+      selector:
+        text:
+    owner:
+      name: Tool Owner (If Loaned / Borrowed)
+      example: "Daywalker Aviation"
+      selector:
+        text:
+    home_base:
+      name: Original Home Base (If Loaned)
+      example: "KPMV"
       selector:
         text:
     cal_due_date:
@@ -524,36 +559,87 @@ upsert_tool:
           mode: box
 
 checkout_tool:
-  name: Check Out Tool
-  description: Mark an available tool as checked out from the crib.
+  name: Check Out Tool or Master Kit
+  description: Assign a tool or kit (cascading to sub-tools) to a technician AND aircraft/vehicle/area.
   fields:
-    serial_num:
-      name: Serial Number
+    tool_num:
+      name: Tool Control # (or Serial #)
       required: true
+      example: "TC-200"
       selector:
         text:
     user_name:
-      name: Checked Out By
+      name: Checked Out By (Person)
+      example: "Nathan"
+      selector:
+        text:
+    target:
+      name: Checked Out To (Aircraft / Vehicle / Bay / Area)
+      example: "N596JT"
+      selector:
+        text:
+    wo_number:
+      name: Work Order Number (Optional)
+      example: "WO-2026-001"
+      selector:
+        text:
+    current_location_code:
+      name: Temporary Staging Location (Optional)
+      example: "HANGAR-B-CART"
+      selector:
+        text:
+    cascade_subtools:
+      name: Cascade Checkout to Kit Sub-Tools
+      default: true
+      selector:
+        boolean:
+    notes:
+      name: Notes
       selector:
         text:
 
 checkin_tool:
-  name: Check In Tool
-  description: Return a checked-out tool to available crib status.
+  name: Check In Tool or Master Kit
+  description: Return a tool or kit to crib status (resets Current Location to Home Location unless overridden).
   fields:
-    serial_num:
-      name: Serial Number
+    tool_num:
+      name: Tool Control # (or Serial #)
       required: true
+      example: "TC-200"
+      selector:
+        text:
+    user_name:
+      name: Returned By
+      example: "Nathan"
+      selector:
+        text:
+    return_to_home_location:
+      name: Reset Current Location to Home Location
+      default: true
+      selector:
+        boolean:
+    current_location_code:
+      name: Alternate Temporary Storage Location (Optional)
+      selector:
+        text:
+    cascade_subtools:
+      name: Cascade Check-In to Kit Sub-Tools
+      default: true
+      selector:
+        boolean:
+    notes:
+      name: Notes
       selector:
         text:
 
 set_tool_status:
-  name: Set Tool Status (Damaged / Lost / Out for Cal / Calibrated)
-  description: Flag a tool as damaged, lost, out for calibration, retired, or return it to service.
+  name: Set Tool Status / Temporary Location
+  description: Flag a tool/sub-tool as damaged, lost, out for cal, or return to service.
   fields:
-    serial_num:
-      name: Serial Number
+    tool_num:
+      name: Tool Control # (or Serial #)
       required: true
+      example: "TC-200-01"
       selector:
         text:
     status:
@@ -572,6 +658,10 @@ set_tool_status:
               value: "lost"
             - label: "Retired / Scrapped (Admin)"
               value: "retired"
+    current_location_code:
+      name: Current Location Override (Optional)
+      selector:
+        text:
     reset_cal_from_today:
       name: Advance Cal Due Date by Interval
       default: false
@@ -596,10 +686,10 @@ set_tool_status:
 
 delete_tool:
   name: Admin Retire / Delete Tool
-  description: Retire a scrapped tool from active crib alerts or permanently purge it (Admin users only).
+  description: Retire a scrapped tool/kit from active crib alerts or permanently purge it (Admin users only).
   fields:
-    serial_num:
-      name: Serial Number
+    tool_num:
+      name: Tool Control #
       required: true
       selector:
         text:
