@@ -26,6 +26,12 @@ upsert_item:
       example: "ea"
       selector:
         text:
+    is_serialized:
+      name: Tracked by Serial Number
+      description: Enable for rotables, avionics, assemblies, or serialized components.
+      default: false
+      selector:
+        boolean:
     min_qty:
       name: Minimum Stock Threshold
       default: 0
@@ -54,8 +60,8 @@ upsert_item:
         text:
 
 adjust_stock:
-  name: Adjust Item Stock
-  description: Add or deduct stock from an item/lot (supports shelf-life & certs).
+  name: Adjust Bulk Item Stock
+  description: Add or deduct stock from a bulk/lot-controlled item (supports shelf-life & certs).
   fields:
     sku:
       name: SKU / Part Number
@@ -104,7 +110,7 @@ adjust_stock:
 
 delete_item:
   name: Admin Delete / Retire SKU
-  description: Remove a discontinued SKU from ShopCrib (Admin users only). Archives if linked to past Work Orders unless Force Purge is enabled.
+  description: Remove a discontinued SKU from ShopCrib (Admin users only). Archives if linked to past Work Orders or installed serials unless Force Purge is enabled.
   fields:
     sku:
       name: SKU / Part Number
@@ -126,6 +132,222 @@ delete_item:
     notes:
       name: Reason / Audit Note
       example: "No longer stocking this size"
+      selector:
+        text:
+
+upsert_serialized_part:
+  name: Receive or Update Serialized Part
+  description: Register or update an individual serialized component/rotable under a catalog SKU.
+  fields:
+    sku:
+      name: Catalog SKU / Part Number
+      required: true
+      example: "010-01042-00"
+      selector:
+        text:
+    serial_num:
+      name: Serial Number
+      required: true
+      example: "SN-GSA-401"
+      selector:
+        text:
+    condition:
+      name: Physical Condition
+      default: "new"
+      selector:
+        select:
+          options:
+            - label: "New (Factory / OEM)"
+              value: "new"
+            - label: "Overhauled (Yellow Tag / 8130-3)"
+              value: "overhauled"
+            - label: "Serviceable (Inspected / Tested)"
+              value: "serviceable"
+            - label: "As Removed (Pending Inspection)"
+              value: "as_removed"
+            - label: "Unserviceable (Red Tag / Core)"
+              value: "unserviceable"
+    status:
+      name: Inventory Status
+      default: "in_stock"
+      selector:
+        select:
+          options:
+            - label: "In Stock (On Shelf)"
+              value: "in_stock"
+            - label: "Reserved for Job"
+              value: "reserved"
+            - label: "Out for Repair / Overhaul"
+              value: "out_for_repair"
+    location_code:
+      name: Shelf / Cage Code
+      example: "AVIONICS-SAFE-1"
+      selector:
+        text:
+    cert_ref:
+      name: Traceability / Release Cert
+      example: "FAA 8130-3 #77412"
+      selector:
+        text:
+    exp_date:
+      name: Shelf-Life / Overhaul Calendar Limit
+      selector:
+        date:
+    tsn:
+      name: Time Since New (Hours)
+      selector:
+        number:
+          min: 0
+          max: 1000000
+          step: 0.1
+          mode: box
+    tso:
+      name: Time Since Overhaul (Hours)
+      selector:
+        number:
+          min: 0
+          max: 1000000
+          step: 0.1
+          mode: box
+    unit_cost:
+      name: Unit Cost
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 1000000
+          step: 0.01
+          mode: box
+    user_name:
+      name: Received By
+      example: "Nathan"
+      selector:
+        text:
+    notes:
+      name: Notes
+      selector:
+        text:
+
+set_serialized_part_status:
+  name: Install, Remove, or Quarantine Serialized Part
+  description: Install a serialized unit onto an Asset/Work Order, pull an unserviceable unit to quarantine, or send out for repair/core return.
+  fields:
+    sku:
+      name: Catalog SKU / Part Number
+      required: true
+      example: "010-01042-00"
+      selector:
+        text:
+    serial_num:
+      name: Serial Number
+      required: true
+      example: "SN-GSA-401"
+      selector:
+        text:
+    status:
+      name: Target Lifecycle Status
+      required: true
+      selector:
+        select:
+          options:
+            - label: "Installed on Asset"
+              value: "installed"
+            - label: "In Stock (Shelf / Quarantine)"
+              value: "in_stock"
+            - label: "Reserved"
+              value: "reserved"
+            - label: "Out for Repair / Overhaul"
+              value: "out_for_repair"
+            - label: "Core Returned to Vendor"
+              value: "core_returned"
+            - label: "Scrapped (Admin)"
+              value: "scrapped"
+    condition:
+      name: Updated Condition
+      selector:
+        select:
+          options:
+            - label: "New"
+              value: "new"
+            - label: "Overhauled"
+              value: "overhauled"
+            - label: "Serviceable"
+              value: "serviceable"
+            - label: "As Removed"
+              value: "as_removed"
+            - label: "Unserviceable (Red Tag)"
+              value: "unserviceable"
+    asset_identifier:
+      name: Installed Asset (Tail # / VIN / Machine)
+      example: "N596JT"
+      selector:
+        text:
+    wo_number:
+      name: Work Order Number
+      example: "WO-2026-001"
+      selector:
+        text:
+    location_code:
+      name: Shelf / Quarantine Location
+      example: "RED-TAG-CAGE"
+      selector:
+        text:
+    cert_ref:
+      name: Updated Release Cert
+      selector:
+        text:
+    tsn:
+      name: Time Since New (Hours)
+      selector:
+        number:
+          min: 0
+          max: 1000000
+          step: 0.1
+          mode: box
+    tso:
+      name: Time Since Overhaul (Hours)
+      selector:
+        number:
+          min: 0
+          max: 1000000
+          step: 0.1
+          mode: box
+    user_name:
+      name: Technician / User
+      example: "Nathan"
+      selector:
+        text:
+    notes:
+      name: Logbook / RMA / Removal Notes
+      selector:
+        text:
+
+delete_serialized_part:
+  name: Admin Scrap / Delete Serialized Part
+  description: Remove a serialized unit (Admin users only). Marks scrapped if linked to past Work Orders unless Force Purge is enabled.
+  fields:
+    sku:
+      name: Catalog SKU / Part Number
+      required: true
+      selector:
+        text:
+    serial_num:
+      name: Serial Number
+      required: true
+      selector:
+        text:
+    force_purge:
+      name: Force Hard Purge
+      default: false
+      selector:
+        boolean:
+    user_name:
+      name: Admin Name
+      example: "Nathan"
+      selector:
+        text:
+    notes:
+      name: Reason / Audit Note
       selector:
         text:
 
@@ -161,7 +383,7 @@ upsert_tool:
 
 checkout_tool:
   name: Check Out Tool
-  description: Mark a tool as checked out from the crib.
+  description: Mark an available tool as checked out from the crib (blocks damaged/lost/out_for_cal tools).
   fields:
     serial_num:
       name: Serial Number
@@ -181,6 +403,84 @@ checkin_tool:
     serial_num:
       name: Serial Number
       required: true
+      selector:
+        text:
+
+set_tool_status:
+  name: Set Tool Status (Damaged / Lost / Out for Cal / Calibrated)
+  description: Flag a tool as damaged, lost, out for calibration, retired, or return it to service (with optional calibration interval reset).
+  fields:
+    serial_num:
+      name: Serial Number
+      required: true
+      example: "SN-847291"
+      selector:
+        text:
+    status:
+      name: Tool Status
+      required: true
+      selector:
+        select:
+          options:
+            - label: "Available (Serviceable in Crib)"
+              value: "available"
+            - label: "Out for Calibration"
+              value: "out_for_cal"
+            - label: "Damaged / Unserviceable"
+              value: "damaged"
+            - label: "Lost / Missing"
+              value: "lost"
+            - label: "Retired / Scrapped (Admin)"
+              value: "retired"
+    reset_cal_from_today:
+      name: Advance Cal Due Date by Interval
+      description: Automatically set cal_due_date = Today + cal_interval_days when returning from calibration.
+      default: false
+      selector:
+        boolean:
+    cal_due_date:
+      name: Explicit Next Calibration Date
+      selector:
+        date:
+    cert_ref:
+      name: Calibration Certificate #
+      example: "ISO-17025 #CAL-9921"
+      selector:
+        text:
+    user_name:
+      name: Updated By
+      example: "Nathan"
+      selector:
+        text:
+    notes:
+      name: Condition / Tracking Notes
+      example: "Dropped from wing stand — ratcheting head jammed"
+      selector:
+        text:
+
+delete_tool:
+  name: Admin Retire / Delete Tool
+  description: Retire a scrapped tool from active crib alerts or permanently purge it (Admin users only).
+  fields:
+    serial_num:
+      name: Serial Number
+      required: true
+      example: "SN-847291"
+      selector:
+        text:
+    force_purge:
+      name: Force Hard Purge
+      description: Permanently delete tool row from database instead of retiring.
+      default: false
+      selector:
+        boolean:
+    user_name:
+      name: Admin Name
+      example: "Nathan"
+      selector:
+        text:
+    notes:
+      name: Reason / Audit Note
       selector:
         text:
 
