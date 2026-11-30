@@ -133,4 +133,209 @@ def _async_register_services(hass: HomeAssistant) -> None:
         rt = _resolve_target_runtime(hass, call)
         try:
             await rt.db.async_adjust_stock(
-                sku=call.
+                sku=call.data["sku"],
+                delta_qty=call.data["delta_qty"],
+                lot_number=call.data.get("lot_number"),
+                exp_date=call.data.get("exp_date"),
+                cert_ref=call.data.get("cert_ref"),
+                location_code=call.data.get("location_code"),
+                wo_number=call.data.get("wo_number"),
+                user_name=call.data.get("user_name"),
+                notes=call.data.get("notes"),
+            )
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
+        await rt.coordinator.async_request_refresh()
+
+    async def handle_delete_item(call: ServiceCall) -> None:
+        if call.context.user_id:
+            user = await hass.auth.async_get_user(call.context.user_id)
+            if user is not None and not user.is_admin:
+                raise Unauthorized(context=call.context, permission="admin")
+
+        rt = _resolve_target_runtime(hass, call)
+        try:
+            await rt.db.async_delete_item(
+                sku=call.data["sku"],
+                force_purge=call.data.get("force_purge", False),
+                user_name=call.data.get("user_name"),
+                notes=call.data.get("notes"),
+            )
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
+        await rt.coordinator.async_request_refresh()
+
+    async def handle_upsert_tool(call: ServiceCall) -> None:
+        rt = _resolve_target_runtime(hass, call)
+        await rt.db.async_upsert_tool(
+            name=call.data["name"],
+            serial_num=call.data["serial_num"],
+            cal_due_date=call.data.get("cal_due_date"),
+            cal_interval_days=call.data.get("cal_interval_days"),
+            barcode=call.data.get("barcode"),
+            cert_ref=call.data.get("cert_ref"),
+            notes=call.data.get("notes"),
+        )
+        await rt.coordinator.async_request_refresh()
+
+    async def handle_checkout_tool(call: ServiceCall) -> None:
+        rt = _resolve_target_runtime(hass, call)
+        try:
+            await rt.db.async_set_tool_checkout(
+                serial_num=call.data["serial_num"],
+                checked_out=True,
+                user_name=call.data.get("user_name"),
+                notes=call.data.get("notes"),
+            )
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
+        await rt.coordinator.async_request_refresh()
+
+    async def handle_checkin_tool(call: ServiceCall) -> None:
+        rt = _resolve_target_runtime(hass, call)
+        try:
+            await rt.db.async_set_tool_checkout(
+                serial_num=call.data["serial_num"],
+                checked_out=False,
+                user_name=call.data.get("user_name"),
+                notes=call.data.get("notes"),
+            )
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
+        await rt.coordinator.async_request_refresh()
+
+    async def handle_create_wo(call: ServiceCall) -> None:
+        rt = _resolve_target_runtime(hass, call)
+        try:
+            await rt.db.async_create_work_order(
+                wo_number=call.data["wo_number"],
+                title=call.data["title"],
+                asset_identifier=call.data.get("asset_identifier"),
+                client_name=call.data.get("client_name"),
+                due_date=call.data.get("due_date"),
+                notes=call.data.get("notes"),
+            )
+        except Exception as err:
+            raise HomeAssistantError(str(err)) from err
+        await rt.coordinator.async_request_refresh()
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_UPSERT_ITEM,
+        handle_upsert_item,
+        schema=vol.Schema(
+            {
+                vol.Optional("entry_id"): cv.string,
+                vol.Required("sku"): cv.string,
+                vol.Required("name"): cv.string,
+                vol.Optional("category", default="general"): cv.string,
+                vol.Optional("uom", default="ea"): cv.string,
+                vol.Optional("min_qty", default=0): vol.Coerce(float),
+                vol.Optional("reorder_qty", default=0): vol.Coerce(float),
+                vol.Optional("unit_cost", default=0): vol.Coerce(float),
+                vol.Optional("unit_price", default=0): vol.Coerce(float),
+                vol.Optional("barcode"): cv.string,
+                vol.Optional("supplier"): cv.string,
+                vol.Optional("supplier_pn"): cv.string,
+                vol.Optional("notes"): cv.string,
+            }
+        ),
+    )
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_ADJUST_STOCK,
+        handle_adjust_stock,
+        schema=vol.Schema(
+            {
+                vol.Optional("entry_id"): cv.string,
+                vol.Required("sku"): cv.string,
+                vol.Required("delta_qty"): vol.Coerce(float),
+                vol.Optional("lot_number"): cv.string,
+                vol.Optional("exp_date"): cv.string,
+                vol.Optional("cert_ref"): cv.string,
+                vol.Optional("location_code"): cv.string,
+                vol.Optional("wo_number"): cv.string,
+                vol.Optional("user_name"): cv.string,
+                vol.Optional("notes"): cv.string,
+            }
+        ),
+    )
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_DELETE_ITEM,
+        handle_delete_item,
+        schema=vol.Schema(
+            {
+                vol.Optional("entry_id"): cv.string,
+                vol.Required("sku"): cv.string,
+                vol.Optional("force_purge", default=False): cv.boolean,
+                vol.Optional("user_name"): cv.string,
+                vol.Optional("notes"): cv.string,
+            }
+        ),
+    )
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_UPSERT_TOOL,
+        handle_upsert_tool,
+        schema=vol.Schema(
+            {
+                vol.Optional("entry_id"): cv.string,
+                vol.Required("name"): cv.string,
+                vol.Required("serial_num"): cv.string,
+                vol.Optional("cal_due_date"): cv.string,
+                vol.Optional("cal_interval_days"): vol.Coerce(int),
+                vol.Optional("barcode"): cv.string,
+                vol.Optional("cert_ref"): cv.string,
+                vol.Optional("notes"): cv.string,
+            }
+        ),
+    )
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_CHECKOUT_TOOL,
+        handle_checkout_tool,
+        schema=vol.Schema(
+            {
+                vol.Optional("entry_id"): cv.string,
+                vol.Required("serial_num"): cv.string,
+                vol.Optional("user_name"): cv.string,
+                vol.Optional("notes"): cv.string,
+            }
+        ),
+    )
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_CHECKIN_TOOL,
+        handle_checkin_tool,
+        schema=vol.Schema(
+            {
+                vol.Optional("entry_id"): cv.string,
+                vol.Required("serial_num"): cv.string,
+                vol.Optional("user_name"): cv.string,
+                vol.Optional("notes"): cv.string,
+            }
+        ),
+    )
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_CREATE_WORK_ORDER,
+        handle_create_wo,
+        schema=vol.Schema(
+            {
+                vol.Optional("entry_id"): cv.string,
+                vol.Required("wo_number"): cv.string,
+                vol.Required("title"): cv.string,
+                vol.Optional("asset_identifier"): cv.string,
+                vol.Optional("client_name"): cv.string,
+                vol.Optional("due_date"): cv.string,
+                vol.Optional("notes"): cv.string,
+            }
+        ),
+    )
