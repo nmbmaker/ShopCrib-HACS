@@ -1,3 +1,58 @@
+upsert_shop_user:
+  name: Admin Create or Update Shop User / Tech
+  description: Add a shop technician, inspector, or admin for multi-user kiosk tracking, NFC badge tap, and PIN overrides.
+  fields:
+    username:
+      name: Username
+      required: true
+      example: "nathan"
+      selector:
+        text:
+    display_name:
+      name: Display Name
+      required: true
+      example: "Nathan Beyer"
+      selector:
+        text:
+    role:
+      name: Permission Role
+      default: "tech"
+      selector:
+        select:
+          options:
+            - label: "Viewer"
+              value: "viewer"
+            - label: "Technician (Stock, Tools & WOs)"
+              value: "tech"
+            - label: "Inspector (Sign-Offs & QC)"
+              value: "inspector"
+            - label: "Admin (Full Purge, Merge & User Mgmt)"
+              value: "admin"
+    pin:
+      name: Kiosk PIN (Optional)
+      example: "1903"
+      selector:
+        text:
+    badge_uid:
+      name: NFC Badge / Keyfob UID (Optional)
+      selector:
+        text:
+    cert_ref:
+      name: Certificate / Stamp # (Optional)
+      example: "A&P / IA"
+      selector:
+        text:
+
+delete_shop_user:
+  name: Admin Delete Shop User
+  description: Remove a user from the ShopCrib kiosk roster (Admin only).
+  fields:
+    username:
+      name: Username
+      required: true
+      selector:
+        text:
+
 upsert_item:
   name: Create or Update Catalog Item
   description: Add a new internal SKU to ShopCrib or update its pooled thresholds and pricing.
@@ -5,25 +60,21 @@ upsert_item:
     sku:
       name: Internal SKU / Part Number
       required: true
-      example: "OIL-FLT-540"
       selector:
         text:
     name:
       name: Part Name
       required: true
-      example: "Spin-On Full Flow Oil Filter"
       selector:
         text:
     category:
       name: Category
       default: "general"
-      example: "engine"
       selector:
         text:
     uom:
       name: Unit of Measure
       default: "ea"
-      example: "ea"
       selector:
         text:
     is_serialized:
@@ -150,6 +201,10 @@ merge_items:
       name: Admin Name
       selector:
         text:
+    admin_pin:
+      name: Kiosk Admin PIN (If on Non-Admin Kiosk)
+      selector:
+        text:
     notes:
       name: Merge Reason
       selector:
@@ -191,6 +246,10 @@ unmerge_mpn:
         boolean:
     user_name:
       name: Admin Name
+      selector:
+        text:
+    admin_pin:
+      name: Kiosk Admin PIN (If on Non-Admin Kiosk)
       selector:
         text:
 
@@ -240,13 +299,13 @@ adjust_stock:
       selector:
         text:
     user_name:
-      name: Technician / User
+      name: Technician / User (Auto-detected from HA user if blank)
       selector:
         text:
 
 delete_item:
   name: Admin Delete / Retire SKU
-  description: Remove a discontinued SKU from ShopCrib (Admin users only).
+  description: Remove a discontinued SKU from ShopCrib (Admin users or Admin PIN only).
   fields:
     sku:
       name: SKU / Part Number
@@ -260,6 +319,10 @@ delete_item:
         boolean:
     user_name:
       name: Admin Name
+      selector:
+        text:
+    admin_pin:
+      name: Kiosk Admin PIN (If on Non-Admin Kiosk)
       selector:
         text:
     notes:
@@ -474,6 +537,10 @@ delete_serialized_part:
       name: Admin Name
       selector:
         text:
+    admin_pin:
+      name: Kiosk Admin PIN
+      selector:
+        text:
     notes:
       name: Reason / Audit Note
       selector:
@@ -486,64 +553,52 @@ upsert_tool:
     tool_num:
       name: Internal Tool Control #
       required: true
-      example: "TC-200"
       selector:
         text:
     name:
       name: Tool / Kit Name
       required: true
-      example: "DMC Safe-T-Cable Kit (.032)"
       selector:
         text:
     is_kit:
       name: Master Tool Kit
-      description: Enable if this control number represents a kit/box containing sub-tools.
       default: false
       selector:
         boolean:
     parent_tool_num:
       name: Parent Kit Control # (For Sub-Tools)
-      example: "TC-200"
       selector:
         text:
     manufacturer:
       name: Manufacturer
-      example: "Daniels Manufacturing (DMC)"
       selector:
         text:
     mpn:
       name: Manufacturer Part Number (MPN)
-      example: "SGT320-C"
       selector:
         text:
     serial_num:
       name: Manufacturer Serial # (If Applicable)
-      example: "SN-847291"
       selector:
         text:
     consumable_sku:
       name: Associated Consumable / Refill P/N
-      example: "C10-318"
       selector:
         text:
     home_location_code:
       name: Normal / Home Storage Location
-      example: "SHADOW-A2"
       selector:
         text:
     current_location_code:
       name: Current Storage Location (Defaults to Home)
-      example: "TRAILER-CRIB-1"
       selector:
         text:
     owner:
       name: Tool Owner (If Loaned / Borrowed)
-      example: "Daywalker Aviation"
       selector:
         text:
     home_base:
       name: Original Home Base (If Loaned)
-      example: "KPMV"
       selector:
         text:
     cal_due_date:
@@ -565,27 +620,22 @@ checkout_tool:
     tool_num:
       name: Tool Control # (or Serial #)
       required: true
-      example: "TC-200"
       selector:
         text:
     user_name:
-      name: Checked Out By (Person)
-      example: "Nathan"
+      name: Checked Out By (Auto-detected from HA user if blank)
       selector:
         text:
     target:
       name: Checked Out To (Aircraft / Vehicle / Bay / Area)
-      example: "N596JT"
       selector:
         text:
     wo_number:
       name: Work Order Number (Optional)
-      example: "WO-2026-001"
       selector:
         text:
     current_location_code:
       name: Temporary Staging Location (Optional)
-      example: "HANGAR-B-CART"
       selector:
         text:
     cascade_subtools:
@@ -605,12 +655,10 @@ checkin_tool:
     tool_num:
       name: Tool Control # (or Serial #)
       required: true
-      example: "TC-200"
       selector:
         text:
     user_name:
       name: Returned By
-      example: "Nathan"
       selector:
         text:
     return_to_home_location:
@@ -639,7 +687,6 @@ set_tool_status:
     tool_num:
       name: Tool Control # (or Serial #)
       required: true
-      example: "TC-200-01"
       selector:
         text:
     status:
@@ -679,6 +726,10 @@ set_tool_status:
       name: Updated By
       selector:
         text:
+    admin_pin:
+      name: Kiosk Admin PIN
+      selector:
+        text:
     notes:
       name: Condition / Tracking Notes
       selector:
@@ -700,6 +751,10 @@ delete_tool:
         boolean:
     user_name:
       name: Admin Name
+      selector:
+        text:
+    admin_pin:
+      name: Kiosk Admin PIN
       selector:
         text:
     notes:
@@ -733,3 +788,45 @@ create_work_order:
       name: Target Due Date
       selector:
         date:
+
+set_work_order_status:
+  name: Set Work Order Status
+  description: Transition a Work Order between open, in_progress, awaiting_parts, completed, or cancelled.
+  fields:
+    wo_number:
+      name: Work Order Number
+      required: true
+      selector:
+        text:
+    status:
+      name: Work Order Status
+      required: true
+      selector:
+        select:
+          options:
+            - label: "Open"
+              value: "open"
+            - label: "In Progress"
+              value: "in_progress"
+            - label: "Awaiting Parts"
+              value: "awaiting_parts"
+            - label: "Completed / Closed"
+              value: "completed"
+            - label: "Cancelled"
+              value: "cancelled"
+    meter_out:
+      name: Closing Meter / Hobbs / Miles
+      selector:
+        number:
+          min: 0
+          max: 10000000
+          step: 0.1
+          mode: box
+    user_name:
+      name: Updated By
+      selector:
+        text:
+    notes:
+      name: Closing / Status Notes
+      selector:
+        text:
