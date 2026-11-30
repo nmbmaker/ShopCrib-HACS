@@ -14,11 +14,16 @@ from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from homeassistant.helpers import config_validation as cv
 
 from .const import (
+    CONF_WO_PATTERN,
+    CONF_WO_RESET_PERIOD,
+    DEFAULT_WO_PATTERN,
+    DEFAULT_WO_RESET_PERIOD,
     DOMAIN,
     PLATFORMS,
     SERVICE_ADJUST_STOCK,
     SERVICE_CHECKIN_TOOL,
     SERVICE_CHECKOUT_TOOL,
+    SERVICE_CONFIGURE_WO_NUMBERING,
     SERVICE_CREATE_WORK_ORDER,
     SERVICE_DELETE_ITEM,
     SERVICE_DELETE_ITEM_MPN,
@@ -39,6 +44,7 @@ from .const import (
     VALID_PART_STATUSES,
     VALID_TOOL_STATUSES,
     VALID_USER_ROLES,
+    VALID_WO_RESET_PERIODS,
     VALID_WO_STATUSES,
 )
 from .coordinator import ShopCribCoordinator
@@ -76,7 +82,9 @@ def _resolve_target_runtime(
     return entries[0].runtime_data
 
 
-async def _async_resolve_actor_name(hass: HomeAssistant, call: ServiceCall) -> str | None:
+async def _async_resolve_actor_name(
+    hass: HomeAssistant, call: ServiceCall
+) -> str | None:
     """Return explicit user_name from payload, or auto-resolve the logged-in HA user's name."""
     explicit = call.data.get("user_name")
     if explicit and str(explicit).strip():
@@ -108,7 +116,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ShopCribConfigEntry) -> 
     db_path = storage_dir / f"{DOMAIN}_{entry.entry_id}.db"
 
     db = ShopCribDatabase(db_path)
-    await db.async_initialize()
+    await db.async_initialize(
+        default_wo_pattern=entry.options.get(CONF_WO_PATTERN, DEFAULT_WO_PATTERN),
+        default_wo_reset=entry.options.get(
+            CONF_WO_RESET_PERIOD, DEFAULT_WO_RESET_PERIOD
+        ),
+    )
 
     coordinator = ShopCribCoordinator(hass, entry, db)
     await coordinator.async_config_entry_first_refresh()
@@ -124,7 +137,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ShopCribConfigEntry) -> 
 async def _async_update_listener(
     hass: HomeAssistant, entry: ShopCribConfigEntry
 ) -> None:
-    """Refresh coordinator when options change."""
+    """Sync WO numbering options and refresh coordinator when options change."""
+    if CONF_WO_PATTERN in entry.options or CONF_WO_RESET_PERIOD in entry.options:
+        await entry.runtime_data.db.async_configure_wo_numbering(
+            pattern=entry.options.get(CONF_WO_PATTERN),
+            reset_period=entry.options.get(CONF_WO_RESET_PERIOD),
+        )
     await entry.runtime_data.coordinator.async_request_refresh()
 
 
@@ -155,6 +173,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ShopCribConfigEntry) ->
                 SERVICE_DELETE_TOOL,
                 SERVICE_CREATE_WORK_ORDER,
                 SERVICE_SET_WORK_ORDER_STATUS,
+                SERVICE_CONFIGURE_WO_NUMBERING,
             ):
                 hass.services.async_remove(DOMAIN, svc)
 
@@ -484,7 +503,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
         actor = await _async_resolve_actor_name(hass, call)
         try:
             await rt.db.async_create_work_order(
-                wo_number=call.data["wo_number"],
+                wo_number=call.data.get("wo_number"),
                 title=call.data["title"],
                 asset_identifier=call.data.get("asset_identifier"),
                 client_name=call.data.get("client_name"),
@@ -506,6 +525,21 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 meter_out=call.data.get("meter_out"),
                 user_name=actor,
                 notes=call.data.get("notes"),
+            )
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
+        await rt.coordinator.async_request_refresh()
+
+    async def handle_configure_wo_numbering(call: ServiceCall) -> None:
+        rt = _resolve_target_runtime(hass, call)
+        await _async_require_admin(hass, rt, call)
+        actor = await _async_resolve_actor_name(hass, call)
+        try:
+            await rt.db.async_configure_wo_numbering(
+                pattern=call.data.get("pattern"),
+                reset_period=call.data.get("reset_period"),
+                next_seq=call.data.get("next_seq"),
+                user_name=actor,
             )
         except ValueError as err:
             raise HomeAssistantError(str(err)) from err
@@ -853,7 +887,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
         schema=vol.Schema(
             {
                 vol.Optional("entry_id"): cv.string,
-                vol.Required("wo_number"): cv.string,
+                vol.Optional("wo_number"): cv.string,
                 vol.Required("title"): cv.string,
                 vol.Optional("asset_identifier"): cv.string,
                 vol.Optional("client_name"): cv.string,
@@ -876,6 +910,22 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 vol.Optional("meter_out"): vol.Coerce(float),
                 vol.Optional("user_name"): cv.string,
                 vol.Optional("notes"): cv.string,
+            }
+        ),
+    )
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_CONFIGURE_WO_NUMBERING,
+        handle_configure_wo_numbering,
+        schema=vol.Schema(
+            {
+                vol.Optional("entry_id"): cv.string,
+                vol.Optional("pattern"): cv.string,
+                vol.Optional("reset_period"): vol.In(VALID_WO_RESET_PERIODS),
+                vol.Optional("next_seq"): vol.All(vol.Coerce(int), vol.Range(min=1)),
+                vol.Optional("user_name"): cv.string,
+                vol.Optional("admin_pin"): cv.string,
             }
         ),
     )
