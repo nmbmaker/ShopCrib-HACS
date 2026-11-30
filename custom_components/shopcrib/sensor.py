@@ -34,6 +34,10 @@ SENSORS: tuple[ShopCribSensorDescription, ...] = (
         icon="mdi:package-variant-closed",
         state_class=SensorStateClass.MEASUREMENT,
         value_fn=lambda d: d["total_skus"],
+        attr_fn=lambda d: {
+            "mpn_count": len(d.get("mpn_xrefs", [])),
+            "mpn_xrefs": d.get("mpn_xrefs", [])[:40],
+        },
     ),
     ShopCribSensorDescription(
         key="low_stock_items",
@@ -69,6 +73,18 @@ SENSORS: tuple[ShopCribSensorDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         value_fn=lambda d: len(d["expiring_lots"]),
         attr_fn=lambda d: {"lots": d["expiring_lots"][:25]},
+    ),
+    ShopCribSensorDescription(
+        key="total_tools",
+        name="Total Tools",
+        icon="mdi:tools",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda d: d.get("total_tools", 0),
+        attr_fn=lambda d: {
+            "roster": d.get("tool_roster", [])[:30],
+            "loaned_tools": d.get("loaned_tools", [])[:20],
+            "displaced_tools": d.get("displaced_tools", [])[:20],
+        },
     ),
     ShopCribSensorDescription(
         key="checked_out_tools",
