@@ -5,7 +5,7 @@ from __future__ import annotations
 from homeassistant.const import Platform
 
 DOMAIN = "shopcrib"
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 PLATFORMS: list[Platform] = [
     Platform.SENSOR,
@@ -13,7 +13,7 @@ PLATFORMS: list[Platform] = [
     Platform.CALENDAR,
 ]
 
-# Valid serialized tool lifecycle states
+# Valid tool & kit lifecycle states
 VALID_TOOL_STATUSES: tuple[str, ...] = (
     "available",
     "checked_out",
