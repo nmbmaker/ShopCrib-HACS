@@ -44,9 +44,28 @@ SENSORS: tuple[ShopCribSensorDescription, ...] = (
         attr_fn=lambda d: {"items": d["low_stock"][:25]},
     ),
     ShopCribSensorDescription(
+        key="serialized_in_stock",
+        name="Serialized Stock",
+        icon="mdi:barcode-scan",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda d: len(d.get("serialized_in_stock", [])),
+        attr_fn=lambda d: {
+            "in_stock": d.get("serialized_in_stock", [])[:25],
+            "installed": d.get("serialized_installed", [])[:25],
+        },
+    ),
+    ShopCribSensorDescription(
+        key="quarantine_parts",
+        name="Quarantine & Cores",
+        icon="mdi:tag-off-outline",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda d: len(d.get("quarantine_parts", [])),
+        attr_fn=lambda d: {"parts": d.get("quarantine_parts", [])[:25]},
+    ),
+    ShopCribSensorDescription(
         key="expiring_lots",
         name="Expiring Lots",
-        icon="mdi:Flask-empty-alert-outline" if False else "mdi:clock-alert-outline",
+        icon="mdi:clock-alert-outline",
         state_class=SensorStateClass.MEASUREMENT,
         value_fn=lambda d: len(d["expiring_lots"]),
         attr_fn=lambda d: {"lots": d["expiring_lots"][:25]},
@@ -58,6 +77,14 @@ SENSORS: tuple[ShopCribSensorDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         value_fn=lambda d: len(d["checked_out_tools"]),
         attr_fn=lambda d: {"tools": d["checked_out_tools"][:25]},
+    ),
+    ShopCribSensorDescription(
+        key="unavailable_tools",
+        name="Unavailable Tools",
+        icon="mdi:wrench-cog-outline",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda d: len(d.get("unavailable_tools", [])),
+        attr_fn=lambda d: {"tools": d.get("unavailable_tools", [])[:25]},
     ),
     ShopCribSensorDescription(
         key="calibrations_due",
@@ -93,9 +120,7 @@ async def async_setup_entry(
 ) -> None:
     """Set up ShopCrib summary sensors."""
     coordinator = entry.runtime_data.coordinator
-    async_add_entities(
-        ShopCribSensor(coordinator, desc) for desc in SENSORS
-    )
+    async_add_entities(ShopCribSensor(coordinator, desc) for desc in SENSORS)
 
 
 class ShopCribSensor(CoordinatorEntity[ShopCribCoordinator], SensorEntity):
