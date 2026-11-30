@@ -258,10 +258,6 @@ class ShopCribDatabase:
             raise RuntimeError("ShopCrib database is not initialized")
         return self._conn
 
-    # ---------------------------------------------------------------------
-    # Inventory & Lot Operations
-    # ---------------------------------------------------------------------
-
     async def async_upsert_item(
         self,
         *,
@@ -368,7 +364,6 @@ class ShopCribDatabase:
         now = _utc_now()
         sku_clean = sku.strip().upper()
 
-        # Idempotency guard for offline client retries
         async with self.conn.execute(
             "SELECT op_id FROM transactions WHERE op_id = ?", (tx_id,)
         ) as cur:
@@ -401,7 +396,6 @@ class ShopCribDatabase:
                         (location_id, code_clean, code_clean, now),
                     )
 
-        # Match target lot (or earliest-expiring FEFO lot when deducting without lot_number)
         if lot_number:
             async with self.conn.execute(
                 "SELECT id, qty FROM stock_lots WHERE item_id = ? AND lot_number = ?",
@@ -483,7 +477,6 @@ class ShopCribDatabase:
             ),
         )
 
-        # Clear manual todo dismissal if stock was replenished above min_qty
         async with self.conn.execute(
             "SELECT COALESCE(SUM(qty), 0) AS total FROM stock_lots WHERE item_id = ?",
             (item_id,),
@@ -531,7 +524,6 @@ class ShopCribDatabase:
             wo_ref_count = (await cur.fetchone())["cnt"]
 
         if wo_ref_count > 0 and not force_purge:
-            # Preserve historical Work Order line-item integrity while retiring from active crib
             await self.conn.execute(
                 "DELETE FROM stock_lots WHERE item_id = ?", (item_id,)
             )
@@ -566,10 +558,6 @@ class ShopCribDatabase:
         )
         await self.conn.commit()
         return {"status": "ok", "sku": sku_clean, "mode": mode}
-
-    # ---------------------------------------------------------------------
-    # Tool Crib & Calibration Operations
-    # ---------------------------------------------------------------------
 
     async def async_upsert_tool(
         self,
@@ -678,10 +666,6 @@ class ShopCribDatabase:
         )
         await self.conn.commit()
 
-    # ---------------------------------------------------------------------
-    # Work Order Operations
-    # ---------------------------------------------------------------------
-
     async def async_create_work_order(
         self,
         *,
@@ -753,10 +737,6 @@ class ShopCribDatabase:
             )
         await self.conn.commit()
 
-    # ---------------------------------------------------------------------
-    # Summary Queries for HA Coordinator, Todo & Calendar
-    # ---------------------------------------------------------------------
-
     async def async_get_summary(
         self, expiry_warn_days: int, cal_warn_days: int
     ) -> dict[str, Any]:
@@ -822,4 +802,92 @@ class ShopCribDatabase:
 
         async with self.conn.execute(
             """
-            SELECT w.id, w.wo_number, w.title, w.status, w.due
+            SELECT w.id, w.wo_number, w.title, w.status, w.due_date, a.identifier AS asset
+            FROM work_orders w
+            LEFT JOIN assets a ON a.id = w.asset_id
+            WHERE w.status IN ('open', 'in_progress', 'awaiting_parts')
+            ORDER BY w.opened_at DESC
+            """
+        ) as cur:
+            active_wos = [dict(r) for r in await cur.fetchall()]
+
+        async with self.conn.execute(
+            """
+            SELECT COUNT(*) AS cnt, COALESCE(SUM(total - amount_paid), 0) AS balance
+            FROM invoices
+            WHERE status IN ('sent', 'partial')
+            """
+        ) as cur:
+            inv_row = await cur.fetchone()
+
+        return {
+            "total_skus": total_skus,
+            "low_stock": low_stock,
+            "expiring_lots": expiring_lots,
+            "checked_out_tools": checked_out_tools,
+            "calibrations_due": calibrations_due,
+            "active_work_orders": active_wos,
+            "unpaid_invoice_count": inv_row["cnt"],
+            "unpaid_invoice_balance": round(float(inv_row["balance"]), 2),
+        }
+
+    async def async_get_calendar_deadlines(
+        self, start_date: str, end_date: str
+    ) -> list[dict[str, str]]:
+        """Return shelf-life, calibration, work order, and invoice deadlines in range."""
+        events: list[dict[str, str]] = []
+
+        async with self.conn.execute(
+            """
+            SELECT i.sku, i.name, l.lot_number, l.exp_date
+            FROM stock_lots l
+            JOIN items i ON i.id = l.item_id
+            WHERE i.archived = 0 AND l.qty > 0 AND l.exp_date BETWEEN ? AND ?
+            """,
+            (start_date, end_date),
+        ) as cur:
+            for r in await cur.fetchall():
+                lot_str = f" (Lot {r['lot_number']})" if r["lot_number"] else ""
+                events.append(
+                    {
+                        "date": r["exp_date"][:10],
+                        "summary": f"Shelf-Life Exp: {r['sku']} - {r['name']}{lot_str}",
+                        "description": "ShopCrib batch/consumable expiration deadline.",
+                    }
+                )
+
+        async with self.conn.execute(
+            """
+            SELECT name, serial_num, cal_due_date
+            FROM tools
+            WHERE cal_due_date BETWEEN ? AND ?
+            """,
+            (start_date, end_date),
+        ) as cur:
+            for r in await cur.fetchall():
+                events.append(
+                    {
+                        "date": r["cal_due_date"][:10],
+                        "summary": f"Tool Cal Due: {r['name']} ({r['serial_num']})",
+                        "description": "ShopCrib tool calibration due date.",
+                    }
+                )
+
+        async with self.conn.execute(
+            """
+            SELECT wo_number, title, due_date
+            FROM work_orders
+            WHERE status != 'completed' AND due_date BETWEEN ? AND ?
+            """,
+            (start_date, end_date),
+        ) as cur:
+            for r in await cur.fetchall():
+                events.append(
+                    {
+                        "date": r["due_date"][:10],
+                        "summary": f"WO Due: {r['wo_number']} - {r['title']}",
+                        "description": "ShopCrib work order target completion date.",
+                    }
+                )
+
+        return events
