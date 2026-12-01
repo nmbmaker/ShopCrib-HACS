@@ -9,9 +9,13 @@ from typing import TypeAlias
 import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import HomeAssistantError, Unauthorized
-from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import (
+    category_registry as cr,
+    config_validation as cv,
+    entity_registry as er,
+)
 
 from .const import (
     CONF_WO_PATTERN,
@@ -49,6 +53,18 @@ from .const import (
 )
 from .coordinator import ShopCribCoordinator
 from .database import ShopCribDatabase
+
+HELPER_DOMAINS = {
+    "input_boolean",
+    "input_text",
+    "input_number",
+    "input_select",
+    "input_datetime",
+    "input_button",
+    "counter",
+    "timer",
+    "schedule",
+}
 
 
 @dataclass
@@ -131,6 +147,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ShopCribConfigEntry) -> 
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     _async_register_services(hass)
+
+    # Categorize existing ungrouped shopcrib helpers now, and watch for new ones
+    async_ensure_shopcrib_helper_category(hass)
+    entry.async_on_unload(
+        hass.bus.async_listen(
+            er.EVENT_ENTITY_REGISTRY_UPDATED,
+            lambda event: _async_on_entity_created(hass, event),
+        )
+    )
+
     return True
 
 
@@ -929,3 +955,47 @@ def _async_register_services(hass: HomeAssistant) -> None:
             }
         ),
     )
+
+
+@callback
+def _async_on_entity_created(hass: HomeAssistant, event: Event) -> None:
+    """Catch newly created shopcrib helpers on the fly."""
+    if event.data.get("action") != "create":
+        return
+    entity_id = event.data.get("entity_id", "")
+    if DOMAIN in entity_id:
+        async_ensure_shopcrib_helper_category(hass)
+
+
+@callback
+def async_ensure_shopcrib_helper_category(hass: HomeAssistant) -> None:
+    """Ensure the 'ShopCrib' Helpers category exists and assign ungrouped shopcrib helpers."""
+    cat_reg = cr.async_get(hass)
+    ent_reg = er.async_get(hass)
+
+    shopcrib_cat = next(
+        (
+            cat
+            for cat in cat_reg.async_list_categories(scope="helpers")
+            if cat.name.lower() == DOMAIN
+        ),
+        None,
+    )
+    if shopcrib_cat is None:
+        shopcrib_cat = cat_reg.async_create(
+            name="ShopCrib",
+            scope="helpers",
+            icon="mdi:toolbox-outline",
+        )
+
+    for reg_entry in list(ent_reg.entities.values()):
+        is_shopcrib_helper = reg_entry.platform == DOMAIN or (
+            reg_entry.domain in HELPER_DOMAINS and DOMAIN in reg_entry.entity_id
+        )
+        if not is_shopcrib_helper:
+            continue
+
+        current_cats = dict(reg_entry.categories) if reg_entry.categories else {}
+        if "helpers" not in current_cats:
+            current_cats["helpers"] = shopcrib_cat.category_id
+            ent_reg.async_update_entity(reg_entry.entity_id, categories=current_cats)
